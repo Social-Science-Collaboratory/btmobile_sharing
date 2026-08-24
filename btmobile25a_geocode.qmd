@@ -1,0 +1,100 @@
+---
+title: "Geocode author institutions"
+format: html
+date: "2026-06-03"
+editor_options:
+  chunk_output_type: console
+---
+
+# Setup
+
+```{r setup}
+source('setup.R')
+
+data_dir <- Sys.getenv("data_dir")
+
+output_dir <- file.path(data_dir, "location")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+# Load author-institution records
+
+Read the flat `paper_authors` table, drop rows with no institution, and attach each paper's `keyword` from `papers`
+```{r load-authors}
+author_records <- load_paper_authors(columns = c(
+  "paper_id", "au_order", "au_id", "is_corresponding",
+  "institution_id", "institution_display_name", "institution_country_code"
+)) %>%
+  rename(author_position = au_order) %>%
+  filter(!is.na(institution_display_name))
+
+keywords_lookup <- readRDS(file.path(data_dir, "OpenAlex", "btmobile25a_papers.Rds")) %>%
+  select(paper_id = id, keyword)
+author_records <- author_records %>% left_join(keywords_lookup, by = "paper_id")
+```
+
+# Deduplicate institutions for geocoding
+
+Geocode only unique institution + country pairs. Institutions with no OpenAlex
+ID get no coordinates; there are currently none.
+
+```{r deduplicate-institutions}
+institutions_with_id <- author_records %>%
+  distinct(institution_id, institution_display_name, institution_country_code) %>%
+  filter(!is.na(institution_id))
+```
+
+# OpenAlex institution coordinates
+
+Fetch `geo.latitude` / `geo.longitude` from OpenAlex using institution IDs
+OpenAlex accepts up to 50 identifiers per request, so we query in batches of 50.
+The result is cached; a failed batch is re-raised so the cache is never a silent
+partial pull.
+
+```{r geocode-phase1}
+oa_cache <- file.path(output_dir, "btmobile25a_geocode_oa.Rds")
+
+if (file.exists(oa_cache)) {
+  oa_geocoded <- readRDS(oa_cache)
+} else {
+  batches <- split(institutions_with_id$institution_id,
+                   ceiling(seq_len(nrow(institutions_with_id)) / 50))
+  results <- vector("list", length(batches))
+  failed  <- integer(0)
+
+  for (i in seq_along(batches)) {
+    Sys.sleep(0.1)
+    results[[i]] <- tryCatch(
+      oa_fetch(entity = "institutions", identifier = batches[[i]],
+               verbose = FALSE),
+      error = function(e) { failed <<- c(failed, i); NULL }
+    )
+  }
+  if (length(failed) > 0)
+    stop(sprintf("%d/%d batches failed — re-run.",
+                 length(failed), length(batches)))
+
+  oa_geocoded <- bind_rows(results) %>%
+    transmute(
+      institution_id = id,
+      latitude  = map_dbl(geo, ~ if (length(.x[["latitude"]]))  .x[["latitude"]][[1]]  else NA_real_),
+      longitude = map_dbl(geo, ~ if (length(.x[["longitude"]])) .x[["longitude"]][[1]] else NA_real_)
+    )
+  saveRDS(oa_geocoded, oa_cache)
+}
+```
+
+# Join coordinates back to author records
+
+Joined by `institution_id`.
+
+```{r combine-and-join}
+oa_lookup <- oa_geocoded %>%
+  filter(!is.na(latitude)) %>%
+  select(institution_id, latitude, longitude)
+
+author_geocoded <- author_records %>%
+  left_join(oa_lookup, by = "institution_id")
+
+saveRDS(author_geocoded, file.path(output_dir, "btmobile25a_geocode_authors.Rds"))
+```

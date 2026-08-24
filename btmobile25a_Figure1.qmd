@@ -1,0 +1,290 @@
+---
+title: "World map of author institutions by event"
+format: html
+date: "2026-04-14"
+editor_options:
+  chunk_output_type: console
+---
+
+# Setup
+
+```{r setup}
+source("setup.R")
+source("R/event_labels.R")   # facet_labels, event_order, event_colors
+
+data_dir <- Sys.getenv("data_dir")
+```
+
+# Load geocoded data and create event labels
+
+```{r load-data}
+DF.geo <- readRDS(file.path(data_dir, "location", "btmobile25a_geocode_authors.Rds"))
+
+keywords <- read_csv("btmobile_keywords.csv", show_col_types = FALSE)
+
+# search_term (as stored in the data) -> clean event label for facets
+keyword_to_label <- setNames(unname(facet_labels[keywords$event]), keywords$search_term)
+
+DF.geo <- DF.geo %>%
+    mutate(event_label = unname(keyword_to_label[keyword]))
+
+# Build date range lookup: clean event label → "Month YYYY – Month YYYY"
+event_dates <- keywords %>%
+    mutate(
+        clean_label = facet_labels[event],
+        start_date  = as.Date(approximate_date),
+        end_date    = start_date + years(3)
+    ) %>%
+    mutate(date_range = paste0(
+        format(start_date, "%B %Y"), " \u2013 ", format(end_date, "%B %Y")
+    )) %>%
+    select(clean_label, date_range) %>%
+    deframe()
+```
+
+# Compute team size distribution per event
+
+```{r team-size-bars}
+# Author counts come from papers.Rds
+paper_authors_n <- readRDS(file.path(data_dir, "OpenAlex", "btmobile25a_papers.Rds")) %>%
+    select(paper_id = id, n_authors = authors.n)
+
+team_sizes <- DF.geo %>%
+    distinct(event_label, paper_id) %>%
+    left_join(paper_authors_n, by = "paper_id") %>%
+    mutate(size_bin = factor(case_when(
+        n_authors == 1  ~ "1",
+        n_authors <= 4  ~ "2-4",
+        n_authors <= 9  ~ "5-9",
+        TRUE            ~ "10+"
+    ), levels = c("1", "2-4", "5-9", "10+")))
+
+bar_data <- team_sizes %>%
+    count(event_label, size_bin, .drop = FALSE) %>%
+    group_by(event_label) %>%
+    mutate(total = sum(n), prop = n / total) %>%
+    arrange(event_label, size_bin) %>%
+    # create bar positioning helper variables
+    mutate(cum_prop = cumsum(prop), cum_prop_lag = lag(cum_prop, default = 0)) %>%
+    ungroup()
+
+# Position bar segments in Robinson projection coordinates
+bar_xmin <- -16500000
+bar_xmax <-  16500000
+bar_width <- bar_xmax - bar_xmin
+bar_ytop  <- -10900000
+bar_ybot  <- -11700000
+text_y    <- -9800000
+
+bar_data <- bar_data %>%
+    mutate(
+        xmin = bar_xmin + cum_prop_lag * bar_width,
+        xmax = bar_xmin + cum_prop * bar_width,
+        ymin = bar_ybot,
+        ymax = bar_ytop
+    )
+
+n_labels <- bar_data %>%
+    distinct(event_label, total) %>%
+    mutate(
+        x = 0, y = text_y,
+        label = paste0(
+            "N = ", format(total, big.mark = ","),
+            " (", event_dates[as.character(event_label)], ")"
+        )
+    )
+
+size_greys <- c("1"   = "#bdbdbd",
+                "2-4" = "#808080",
+                "5-9" = "#525252",
+                "10+" = "#303030")
+```
+
+# Prepare map data
+
+```{r prepare-map-data}
+# All author points with valid coordinates (includes single-author papers)
+all_points <- DF.geo %>%
+    filter(!is.na(latitude)) %>%
+    select(paper_id, event_label, latitude, longitude) %>%
+    distinct()
+
+# Leader-supporter connections. "Leader" = corresponding author
+leaders <- DF.geo %>%
+    filter(is_corresponding, !is.na(latitude)) %>%
+    distinct(paper_id, .keep_all = TRUE) %>%
+    select(paper_id, event_label,
+        leader_lat = latitude, leader_lon = longitude
+    )
+
+supporters <- DF.geo %>%
+    filter(!is_corresponding, !is.na(latitude)) %>%
+    select(paper_id,
+        supporter_lat = latitude, supporter_lon = longitude
+    )
+
+DF.map <- inner_join(supporters, leaders, by = "paper_id") %>%
+    filter(!(leader_lat == supporter_lat & leader_lon == supporter_lon))
+```
+
+# Cap visual density per event
+
+```{r subsample-dense-events}
+# COVID-19 alone contributes too many arcs, which saturate into an opaque blob. 
+# For rendering, we cap what each event contributes
+max_arcs   <- 150000
+max_points <- 150000
+
+DF.map <- DF.map %>%
+    group_by(event_label) %>%
+    slice_sample(n = max_arcs) %>%
+    ungroup()
+
+all_points <- all_points %>%
+    group_by(event_label) %>%
+    slice_sample(n = max_points) %>%
+    ungroup()
+```
+
+# Compute per-event visual scaling
+
+```{r compute-scaling}
+# Count connections and points per event
+conn_counts <- DF.map %>% count(event_label, name = "n_conn")
+point_counts <- all_points %>% count(event_label, name = "n_pts")
+event_counts <- full_join(conn_counts, point_counts, by = "event_label")
+
+# Total visual elements drives the scaling
+event_counts <- event_counts %>%
+    mutate(
+        n_total = n_conn + n_pts,
+        point_alpha = pmin(pmax(3 / sqrt(n_total), 0.002), 0.9),
+        curve_alpha = pmin(pmax(1.5 / sqrt(n_total), 0.001), 0.7),
+        point_size = pmin(pmax(15 / n_total^0.25, 0.08), 3),
+        curve_width = pmin(pmax(5 / n_total^0.25, 0.03), 1.5)
+    )
+```
+
+# Transform coordinates to Robinson projection
+
+```{r coordinate-transform}
+# Transform connection coordinates
+supporter_sf <- DF.map %>%
+    st_as_sf(coords = c("supporter_lon", "supporter_lat"), crs = 4326, remove = FALSE) %>%
+    st_transform(crs = "ESRI:54030")
+DF.map$supporter_lon_new <- st_coordinates(supporter_sf)[, 1]
+DF.map$supporter_lat_new <- st_coordinates(supporter_sf)[, 2]
+
+leader_sf <- DF.map %>%
+    st_as_sf(coords = c("leader_lon", "leader_lat"), crs = 4326, remove = FALSE) %>%
+    st_transform(crs = "ESRI:54030")
+DF.map$leader_lon_new <- st_coordinates(leader_sf)[, 1]
+DF.map$leader_lat_new <- st_coordinates(leader_sf)[, 2]
+
+# Transform all author points (including single-author papers)
+pts_sf <- all_points %>%
+    st_as_sf(coords = c("longitude", "latitude"), crs = 4326, remove = FALSE) %>%
+    st_transform(crs = "ESRI:54030")
+all_points$lon_new <- st_coordinates(pts_sf)[, 1]
+all_points$lat_new <- st_coordinates(pts_sf)[, 2]
+
+rm(supporter_sf, leader_sf, pts_sf)
+```
+
+# Event ordering for facets
+
+```{r color-palette}
+# Palette (event_colors) comes from R/event_labels.R
+event_levels <- event_order
+
+# Per-event alpha and size travel with the rows, so each geom is drawn once
+# rather than once per event.
+DF.map <- DF.map %>%
+    left_join(select(event_counts, event_label, curve_alpha, curve_width),
+              by = "event_label")
+all_points <- all_points %>%
+    left_join(select(event_counts, event_label, point_alpha, point_size),
+              by = "event_label")
+
+# Factor for chronological facet ordering
+DF.map$event_label     <- factor(DF.map$event_label, levels = event_levels)
+all_points$event_label <- factor(all_points$event_label, levels = event_levels)
+bar_data$event_label   <- factor(bar_data$event_label, levels = event_levels)
+n_labels$event_label   <- factor(n_labels$event_label, levels = event_levels)
+```
+
+# Create faceted map figure
+
+```{r facet-figure, fig.width=14, fig.height=16}
+world_robinson <- ne_countries(scale = "medium", returnclass = "sf") %>%
+    st_transform(crs = "ESRI:54030")
+
+facet.fig <- ggplot() +
+    geom_sf(data = world_robinson, fill = "grey95", color = "grey80", linewidth = 0.05) +
+    coord_sf(crs = "ESRI:54030", ylim = c(-13000000, 8500000), clip = "off") +
+    geom_curve(
+        data = DF.map,
+        aes(
+            x = leader_lon_new, y = leader_lat_new,
+            xend = supporter_lon_new, yend = supporter_lat_new,
+            colour = event_label, alpha = curve_alpha, linewidth = curve_width
+        ),
+        curvature = -0.5, show.legend = FALSE
+    ) +
+    geom_point(
+        data = all_points,
+        aes(x = lon_new, y = lat_new, colour = event_label,
+            alpha = point_alpha, size = point_size),
+        show.legend = FALSE
+    ) +
+    scale_alpha_identity() +
+    scale_linewidth_identity() +
+    scale_size_identity() +
+    geom_rect(
+        data = bar_data,
+        aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = size_bin),
+        color = "white", linewidth = 0.2
+    ) +
+    scale_fill_manual(
+        values = size_greys,
+        labels = c("1" = "1 author", "2-4" = "2\u20134 authors",
+                    "5-9" = "5\u20139 authors", "10+" = "10+ authors"),
+        name = NULL
+    ) +
+    geom_text(
+        data = n_labels,
+        aes(x = x, y = y, label = label),
+        size = 1.8, color = "grey30", lineheight = 0.85
+    ) +
+    scale_colour_manual(values = event_colors, guide = "none") +
+    facet_wrap(~event_label, ncol = 5) +
+    cowplot::theme_minimal_grid() +
+    theme(
+        strip.text = element_text(size = 7, face = "bold", margin = margin(2, 0, 2, 0)),
+        axis.text = element_blank(),
+        axis.ticks = element_blank(),
+        panel.grid.major = element_line(linewidth = 0.15),
+        plot.margin = margin(5, 5, 5, 5),
+        legend.position = "bottom",
+        legend.justification = "center",
+        legend.text = element_text(size = 7),
+        legend.key.size = unit(0.4, "cm"),
+        legend.margin = margin(0, 0, 0, 0)
+    ) +
+    guides(fill = guide_legend(nrow = 1)) +
+    labs(x = NULL, y = NULL)
+```
+
+# Save figure
+
+```{r save-figure}
+ggsave(
+    filename = "figure/btmobile25a_Figure1.png",
+    plot     = facet.fig,
+    width    = 14,
+    height   = 16,
+    units    = "in",
+    dpi      = 300,
+    bg       = "white"
+)
+```

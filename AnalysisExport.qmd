@@ -1,0 +1,300 @@
+---
+title: "btmobile25a analysis exports"
+editor: source
+---
+
+Runs the manuscript's main analyses and writes the resulting objects to disk so the computationally-reproducible manuscript can reference them.
+
+# Setup
+
+```{r}
+source("setup.R")
+data_dir <- Sys.getenv("data_dir")
+
+DF <- load_papers()
+
+# Collaboration categories
+DF <- DF %>%
+  mutate(team_cat = factor(
+    case_when(
+      authors.n == 1 ~ "solo",
+      authors.n <= 4 ~ "small (2-4)",
+      authors.n <= 9 ~ "big (5-9)",
+      TRUE           ~ "mass (10+)"
+    ),
+    levels = c("solo", "small (2-4)", "big (5-9)", "mass (10+)")
+  ))
+
+# Outcomes: model the within-event percentile; describe the raw value.
+# Keep only outcomes whose raw column is present (news/policy appear after
+# Phase B of data_processing.Rmd merges Altmetric).
+outcomes <- tribble(
+  ~name,      ~label,                ~raw,             ~per,
+  "speed",    "response speed",      "speed",          "speed.per",
+  "citation", "scholarly citations", "cited_by_count", "citation.per",
+  "news",     "news citations",      "news",           "news.per",
+  "policy",   "policy citations",    "Policy.mentions","policy.per"
+) %>% filter(raw %in% names(DF), per %in% names(DF))
+
+# Raw-scale mean/SD/median for every outcome, within levels of `group`.
+raw_summary <- function(group) {
+  DF %>%
+    group_by(across(all_of(group))) %>%
+    summarise(
+      N = n(),
+      across(all_of(outcomes$raw),
+             list(mean = ~mean(.x, na.rm = TRUE),
+                  sd   = ~sd(.x,   na.rm = TRUE),
+                  med  = ~median(.x, na.rm = TRUE)),
+             .names = "{.col}_{.fn}"),
+      .groups = "drop"
+    )
+}
+
+# Persist exports incrementally; reload so a single section can be re-run alone.
+export_path <- file.path(data_dir, "exports", "btmobile25a_analysis_exports.Rds")
+dir.create(dirname(export_path), showWarnings = FALSE, recursive = TRUE)
+exports <- if (file.exists(export_path)) readRDS(export_path) else list()
+save_exports <- function() saveRDS(exports, export_path)
+```
+
+# Demographics
+
+Sample size, unique researchers and countries (from the author table), and a raw-scale summary by team-size bin.
+
+```{r}
+keep_ids <- DF$id
+au <- load_paper_authors(c("paper_id", "au_id", "institution_country_code")) %>%
+  filter(paper_id %in% keep_ids)
+
+summary_table <- raw_summary("size.bin")
+
+# Single-author share within each crisis, then the mean and SD of that share
+# across the 25 crises. Event-weighted, not paper-weighted, so that a few
+# enormous events (COVID has 1.2M papers) do not dominate.
+solo_by_event <- DF %>%
+  group_by(keyword) %>%
+  summarise(p_solo = mean(authors.n == 1), .groups = "drop")
+
+exports$demographics <- list(
+  n_papers      = nrow(DF),
+  n_researchers = n_distinct(au$au_id),
+  n_countries   = n_distinct(au$institution_country_code[!is.na(au$institution_country_code)]),
+  n_altmetric   = if ("in_altmetric" %in% names(DF)) sum(DF$in_altmetric) else NA_integer_,
+  pct_solo_event_mean  = 100 * mean(solo_by_event$p_solo),
+  pct_multi_event_mean = 100 * mean(1 - solo_by_event$p_solo),
+  # SD across the 25 events; identical for solo vs multi (complements), so the
+  # manuscript reuses this one value for both.
+  pct_event_sd  = 100 * sd(solo_by_event$p_solo),
+  summary_table = summary_table
+)
+save_exports()
+rm(au); gc()
+```
+
+# Methods descriptives
+
+Totals for the Methods text: mentions examined across each impact channel, and
+papers per (manually coded) crisis type.
+
+```{r}
+exports$mentions <- list(
+  scholarly = sum(DF$cited_by_count, na.rm = TRUE),
+  news      = sum(DF$news,            na.rm = TRUE),
+  policy    = sum(DF$Policy.mentions, na.rm = TRUE)
+)
+
+kw <- readr::read_csv("btmobile_keywords.csv", show_col_types = FALSE) %>%
+  left_join(readr::read_csv("data_generation/btmobile25a_crisis_type.csv",
+                            show_col_types = FALSE), by = "event")
+ctype <- DF %>%
+  left_join(select(kw, search_term, crisis_type),
+            by = c("keyword" = "search_term")) %>%
+  pull(crisis_type)
+
+exports$crisis_type_n <- list(papers = c(table(ctype)),
+                              events = c(table(kw$crisis_type)))
+save_exports()
+```
+
+# Focusing-event keyword usage
+
+Within the analyzed window (3 years before to 3 years after each crisis entered
+mainstream awareness), how much keyword use falls before vs. after the event —
+the focusing-event premise behind Figure 2, Panel A. Sourced from the binned
+daily-offset counts that drive that panel. Feeds the Methods text: total papers
+identified, the before/after split, and the ChatGPT worked example.
+
+```{r}
+fe <- readRDS("figure/btmobile25a_focusing_events_data.Rds")
+fe_before <- sum(fe$n[fe$bin < 0])
+fe_after  <- sum(fe$n[fe$bin >= 0])
+
+# Event named in the Methods focusing-event example
+named <- "ChatGPT Release"
+
+exports$focusing <- list(
+  n_total      = sum(fe$n),
+  n_before     = fe_before,
+  n_after      = fe_after,
+  pct_before   = 100 * fe_before / sum(fe$n),
+  pct_after    = 100 * fe_after  / sum(fe$n),
+  named_after  = sum(fe$n[fe$clean_label == named & fe$bin >= 0])
+)
+save_exports()
+```
+
+# Pairwise Comparisons
+
+All pairwise Mann-Whitney comparisons across team-size bins
+
+```{r}
+# Every pair of groups for one outcome. `group` defaults to the size bins; pass
+# "team_cat" for the collaboration categories.
+pairwise_wilcox <- function(outcome, group = "size.bin") {
+  d <- DF %>% filter(!is.na(.data[[outcome]]))
+  lv <- levels(droplevels(d[[group]]))
+  combn(lv, 2, simplify = FALSE) %>%
+    map_dfr(function(p) {
+      x <- d[[outcome]][d[[group]] == p[1]]
+      y <- d[[outcome]][d[[group]] == p[2]]
+      w <- wilcox.test(x, y, exact = FALSE)
+      tibble(
+        group1 = p[1], group2 = p[2],
+        n1 = length(x), n2 = length(y),
+        W = unname(w$statistic), p = w$p.value,
+        r_rb = 1 - 2 * unname(w$statistic) / (as.numeric(length(x)) * length(y)),
+        median1 = median(x), median2 = median(y)
+      )
+    })
+}
+
+exports$pairwise <- list(
+  raw        = set_names(map(outcomes$raw, pairwise_wilcox), outcomes$name),
+  percentile = set_names(map(outcomes$per, pairwise_wilcox), outcomes$name)
+)
+save_exports()
+```
+
+# Collaboration Categories
+
+Raw-scale summaries and pairwise Mann-Whitney comparisons by the four collaboration categories (solo / small 2-4 / big 5-9 / mass 10+) used in the Results prose. The summary carries N and, per outcome, the mean, SD, and median; the manuscript derives differences vs. solo (e.g. "% more mentions") from these means. Pairwise comparisons mirror the by-bin tables above.
+
+```{r}
+cat_summary <- raw_summary("team_cat")
+
+exports$team_cat <- list(
+  summary  = cat_summary,
+  pairwise = set_names(map(outcomes$raw, ~pairwise_wilcox(.x, group = "team_cat")),
+                       outcomes$name)
+)
+
+# Solo vs. combined "team" (any multi-author paper) on raw response speed (days),
+# for the "go alone vs. go together" sentence in Results.
+.multi <- DF %>% filter(authors.n > 1)
+exports$speed_solo_vs_team <- list(
+  team_mean = mean(.multi$speed),
+  team_sd   = sd(.multi$speed),
+  wilcox_p  = wilcox.test(DF$speed[DF$authors.n == 1], .multi$speed,
+                          exact = FALSE)$p.value
+)
+save_exports()
+```
+
+# Fixed Effect Analyses
+
+For each outcome we fit linear, quadratic, log, and quad log forms with a random intercept by event, compare them on BIC and on the pre-registered Wilcoxon signed-rank test of weighted absolute residuals, and report the best form's coefficients with df and p.
+
+```{r}
+fit_fixed <- function(per, data = DF) {
+  m <- map(form_rhs, ~ lmer(event_fml(per, .x), weights = data$w, data = data,
+                            REML = FALSE, control = lmer_ctrl))
+
+  bic  <- map_dbl(m, BIC)
+  # weights(.x) are the model's own prior weights, aligned to residuals(.x)
+  # even when NA outcomes (news/policy) drop rows; DF$w would misalign.
+  war  <- map(m, ~abs(residuals(.x)) * sqrt(weights(.x)))
+  wilx <- function(a, b) wilcox.test(war[[a]], war[[b]], paired = TRUE, alternative = "less")$p.value
+
+  comparison <- tibble(
+    model = names(m),
+    BIC   = bic,
+    dBIC  = bic - min(bic),
+    RMSE  = map_dbl(m, rmse)
+  )
+
+  # Both directions of every pair, so the one-sided test can be read either way.
+  pairs <- expand_grid(a = names(m), b = names(m)) %>% filter(a != b)
+  wilcoxon <- set_names(map2_dbl(pairs$a, pairs$b, wilx),
+                        paste0(.btm_form_tag[pairs$a], "_vs_", .btm_form_tag[pairs$b]))
+
+  winner <- names(which.min(bic))
+  best <- lmer(event_fml(per, form_rhs[[winner]]),
+               weights = data$w, data = data, control = lmer_ctrl)
+
+  coefs <- as.data.frame(coef(summary(best))) %>%
+    rownames_to_column("term") %>% as_tibble()
+  b <- fixef(best)
+
+  # Compact summaries only: a fitted lmer on >1M rows carries its full model
+  # frame, so storing the objects would bloat the export to many GB.
+  list(comparison = comparison, wilcoxon = wilcoxon, winner = winner,
+       vertex = form_extremum(winner, b), concave = form_concave(winner, b),
+       coefs = coefs)
+}
+
+exports$fixed <- set_names(map(outcomes$per, fit_fixed), outcomes$name)
+save_exports()
+```
+
+# Random Effect Analyses
+
+For each outcome's best-fitting form we add correlated (by-event) random slopes on every team-size term in that form, then compare the random-intercept and random-slope specifications via a likelihood-ratio test and on BIC and RMSE.
+
+```{r}
+# Random terms are rescaled to [0, 1] for conditioning. This is an exact
+# reparameterisation: only the variance components change scale.
+DF <- DF %>% mutate(a1 = authors.n / 100, a2 = (authors.n / 100)^2,
+                    la = log(authors.n))
+
+fit_random <- function(name) {
+  per    <- outcomes$per[outcomes$name == name]
+  winner <- exports$fixed[[name]]$winner
+  fe     <- form_rhs[[winner]]
+
+  # Every term of the winning form gets a correlated by-crisis random slope;
+  # holding curvature fixed would estimate it with observation-level df.
+  slope <- switch(winner, linear = "a1", quadratic = "a1 + a2", log = "la")
+
+  ri_fml <- event_fml(per, fe)
+  rs_fml <- as.formula(paste(per, "~", fe, "+ (1 +", slope, "| keyword)"))
+
+  rs    <- lmer(rs_fml, weights = DF$w, data = DF, control = lmer_ctrl)
+  ri_ml <- lmer(ri_fml, weights = DF$w, data = DF, REML = FALSE, control = lmer_ctrl)
+  rs_ml <- lmer(rs_fml, weights = DF$w, data = DF, REML = FALSE, control = lmer_ctrl)
+  lrt   <- anova(ri_ml, rs_ml)
+
+  # Variance components sit on the parameter-space boundary, so this chi-square
+  # is conservative; reported as-is.
+  comparison <- tibble(
+    model     = c("random intercept", "random slope"),
+    BIC       = c(BIC(ri_ml), BIC(rs_ml)),
+    RMSE      = c(rmse(ri_ml), rmse(rs_ml)),
+    LRT_chisq = c(NA, lrt$Chisq[2]),
+    LRT_df    = c(NA, lrt$Df[2]),
+    LRT_p     = c(NA, lrt$`Pr(>Chisq)`[2])
+  )
+
+  coefs <- as.data.frame(coef(summary(rs))) %>%
+    rownames_to_column("term") %>% as_tibble()
+
+  conv_msgs <- rs@optinfo$conv$lme4$messages
+
+  list(comparison = comparison, coefs = coefs,
+       varcorr = as.data.frame(VarCorr(rs)), singular = isSingular(rs),
+       conv_msgs = if (is.null(conv_msgs)) "none" else conv_msgs)
+}
+
+exports$random <- set_names(map(outcomes$name, fit_random), outcomes$name)
+save_exports()
+```

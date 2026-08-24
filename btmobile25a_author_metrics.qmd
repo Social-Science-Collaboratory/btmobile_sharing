@@ -1,0 +1,54 @@
+---
+title: "Fetch corresponding-author impact metrics from OpenAlex"
+format: html
+date: "2026-04-10"
+editor_options:
+  chunk_output_type: console
+---
+
+# Setup
+
+```{r setup}
+source("setup.R")            # tidyverse, openalexR, load_data.R
+data_dir <- Sys.getenv("data_dir")
+```
+
+# Fetch corresponding-author metrics
+
+Fetches h-index, i10-index, and 2-year mean citedness for Phase B of
+`btmobile25a_data_processing.Rmd`. A few fail catches are built in to help with processing.
+
+```{r fetch-author-metrics}
+ids <- load_paper_authors(columns = c("is_corresponding", "au_id")) %>%
+    filter(is_corresponding, !is.na(au_id)) %>%
+    distinct(au_id) %>%
+    pull(au_id)
+
+batches <- split(ids, ceiling(seq_along(ids) / 50))
+results <- vector("list", length(batches))
+failed  <- integer(0)
+
+for (i in seq_along(batches)) {
+    Sys.sleep(0.1)
+    results[[i]] <- tryCatch(
+        oa_fetch(entity = "authors", openalex = batches[[i]], verbose = FALSE),
+        error = function(e) { failed <<- c(failed, i); NULL }
+    )
+}
+
+if (length(failed) > 0)
+    stop(sprintf("%d/%d batches failed — re-run before saving.",
+                 length(failed), length(batches)))
+
+author_metrics <- bind_rows(results) %>%
+    transmute(
+        au_id                 = id,
+        au_name               = display_name,
+        two_yr_mean_citedness = `2yr_mean_citedness`,
+        h_index,
+        i10_index
+    )
+
+saveRDS(author_metrics,
+        file.path(data_dir, "OpenAlex", "btmobile25a_corr_author_metrics.Rds"))
+```

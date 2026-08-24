@@ -1,0 +1,36 @@
+---
+title: "Figure 3: predictors of quick and impactful crisis responses"
+format: docx
+editor: source
+---
+
+# Setup
+
+```{r}
+source('setup.R')
+source('R/varimp_plot.R')   # varimp_plot_by_model()
+data_dir <- Sys.getenv("data_dir")
+
+# Per-model permutation importances from btmobile25a_ml_autogluon.py: one row per
+# outcome x base model x predictor, corresponding-author features.
+pm <- arrow::read_parquet(file.path(data_dir, "exports", "ml",
+                                    "btmobile25a_varimp_per_model.parquet"))
+```
+
+# Figure 3
+
+Drawn by `varimp_plot_by_model()` in `R/varimp_plot.R`. Individual base-model points
+are coloured by *model class*
+(the AutoGluon model name's prefix before the first underscore, so
+`LightGBM_r121_BAG_L1` -> `LightGBM`), which lets the reader see whether any one
+learner family drives a predictor's spread. The mean diamond and 95% CI bar pool
+across all base models and so are drawn as one neutral charcoal mark with no legend
+entry. Palette is Okabe-Ito minus yellow and black, plus a maroon for "Other"; the
+legend sits below the panels.
+
+```{r fig.width=15, fig.height=3.8}
+fig3 <- varimp_plot_by_model(pm)
+
+w <- 15; h <- 3.8   # keep in sync with the chunk's fig.width/fig.height
+ggsave("figure/btmobile25a_Figure3.png", fig3, width = w, height = h, dpi = 300, bg = "white")
+```

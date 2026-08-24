@@ -1,0 +1,26 @@
+event,approximate_date,search_term,event_year
+9/11 Terrorist Attacks,2001-09-11,"""September 11"" OR ""9/11 attack"" OR ""World Trade Center attack"" OR ""WTC attacks"" OR ""post-9/11""",2001
+2002-2004 SARS Outbreak,2002-11-16,"(SARS OR ""severe acute respiratory syndrome"") AND (2003 OR 2002 OR 2004 OR outbreak OR epidemic OR pandemic)",2002
+Hurricane Katrina,2005-08-29,"""Hurricane Katrina""",2005
+iPhone Launch,2007-01-09,iPhone,2007
+H1N1 Swine Flu Pandemic,2009-04-15,"""2009 H1N1"" OR ""swine flu"" OR ""pandemic H1N1"" OR ""A(H1N1)pdm09"" OR ""H1N1 pandemic""",2009
+CRISPR-Cas9 Discovery Application,2012-06-28,"""CRISPR-Cas9"" OR ""CRISPR/Cas9"" OR ""CRISPR Cas9"" OR ""CRISPR-mediated""",2012
+Zika Virus Epidemic,2015-04-23,"""Zika virus""",2015
+Brexit Referendum,2016-06-23,Brexit,2016
+Women's March Following Trump Inauguration,2017-01-21,"""Women's March"" ""Trump""",2017
+#MeToo Movement Emergence,2017-10-15,"""#MeToo"" OR ""MeToo movement"" OR ""Me Too movement""",2017
+COVID-19 Pandemic Begins,2019-12-31,"COVID-19 OR COVID OR ""SARS-CoV-2"" OR ""2019-nCoV"" OR ""novel coronavirus"" OR ""coronavirus disease 2019""",2019
+George Floyd Murder and Racial Justice Movement,2020-05-25,"""Black Lives Matter"" OR ""George Floyd"" OR ""#BLM"" OR ""Floyd protests""",2020
+ChatGPT Public Release,2022-11-30,ChatGPT,2022
+Metaverse,2021-10-28,"metaverse AND (VR OR AR OR XR OR ""virtual reality"" OR ""augmented reality"" OR ""extended reality"" OR Meta OR Facebook OR 2021 OR 2022)",2021
+Occupy Wall Street,2011-09-17,"""Occupy Wall Street""",2011
+Election of Donald Trump,2016-11-08,"""Donald Trump"" AND (election OR campaign OR presidency OR administration OR politics)",2016
+Global Financial Crisis,2008-09-15,"""Global Financial Crisis"" OR ""Great Recession"" OR ""2008 financial crisis"" OR ""subprime crisis"" OR ""2008 crash""",2008
+Deepwater Horizon Oil Spill,2010-04-20,"""Deepwater Horizon"" ""Oil Spill""",2010
+Arab Spring,2010-12-17,"""Arab Spring""",2010
+Fukushima Nuclear Disaster,2011-03-11,"""Fukushima"" ""nuclear disaster""",2011
+Ebola West Africa Outbreak,2013-12-26,"""West Africa Ebola"" OR ""2014 Ebola"" OR ""Ebola epidemic 2014"" OR ""EVD 2014""",2013
+2017 Cryptocurrency bubble,2017-11-29,cryptocurrency OR Bitcoin OR blockchain,2017
+Mpox Global Outbreak,2022-05-07,(monkeypox OR mpox) AND (2022 OR epidemic OR pandemic OR outbreak),2022
+US Supreme Court Dobbs Decision,2022-06-24,"""Supreme court"" ""Dobbs""",2022
+US National Security Agency surveillance leaks,2013-06-05,"""Edward Snowden""",2013

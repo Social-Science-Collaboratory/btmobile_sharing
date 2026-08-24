@@ -1,0 +1,212 @@
+---
+title: "Figure 2: speed and impact of crisis responses across team sizes"
+format: docx
+editor: source
+---
+Two-panel figure:
+
+- **Panel A** — per-event "% of papers vs. years since event" colored-area small
+  multiples (yearly bins; the focusing-events signal).
+- **Panel B** — team size vs. impact.
+
+# Setup
+
+```{r setup}
+source("setup.R")
+
+data_dir <- Sys.getenv("data_dir")
+fig_dir  <- "figure"
+
+# Panel A input, rebuilt with
+agg_path <- file.path(fig_dir, "btmobile25a_focusing_events_data.Rds")
+
+WINDOW <- 365 * 3
+
+# shared event metadata
+source("R/event_labels.R")
+
+keywords <- read_csv("btmobile_keywords.csv", show_col_types = FALSE)
+```
+
+# Panel A — colored-area small multiples (yearly bins)
+
+```{r panel-a}
+agg <- readRDS(agg_path)
+# Cache is already yearly-binned. Fill the empty bins (three events have no papers
+# in one pre-event bin) so geom_area draws them at zero rather than interpolating
+# across the gap; then renormalise to per-event proportions and impose
+# chronological facet order.
+qagg <- agg %>%
+  complete(clean_label, bin, fill = list(n = 0)) %>%
+  group_by(clean_label) %>% mutate(prop = n / sum(n)) %>% ungroup() %>%
+  mutate(clean_label = factor(clean_label, levels = event_order))
+
+panelA <- ggplot(qagg, aes(bin, prop, fill = clean_label)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40",
+             linewidth = 0.45) +
+  geom_area(alpha = 0.52) +
+  scale_fill_manual(values = event_colors, guide = "none") +
+  scale_x_continuous(breaks = c(-WINDOW, 0, WINDOW), labels = c("-3", "0", "+3"),
+                     limits = c(-WINDOW, WINDOW), expand = c(0, 0)) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  facet_wrap(~ clean_label, ncol = 5, scales = "free_y") +
+  labs(x = "Years Since Event", y = "% of Papers") +
+  theme_classic(base_size = 11) +
+  theme(
+    strip.background = element_blank(),
+    strip.text   = element_text(face = "bold", size = 7, colour = "grey15",
+                                margin = margin(b = 1, t = 3)),
+    axis.title   = element_text(size = 9),
+    axis.text.x  = element_text(size = 7),
+    axis.text.y  = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.line.x  = element_line(colour = "grey50"),
+    panel.spacing = unit(0.7, "lines"),
+    plot.margin  = margin(4, 8, 4, 4)
+  )
+```
+
+# Panel B — team size vs. impact
+
+```{r panel-b}
+panel_titles <- c(
+  speed.per = "Response Speed", citation.per = "Scholarly Mentions",
+  news.per = "News Mentions", policy.per = "Policy Mentions"
+)
+DF <- load_papers() %>% filter(size.bin != "100 +")
+
+# papers.Rds stores `keyword` as the expanded search_term, so bridge on that.
+search_term_to_label <- keywords %>%
+  mutate(clean_label = facet_labels[event]) %>%
+  select(search_term, clean_label) %>% deframe()
+DF <- DF %>% mutate(event_label = unname(search_term_to_label[as.character(keyword)]))
+
+# Per-event range cutoffs
+min_in_bin <- 25; bin_width <- 10; bin_starts <- seq(0, 90, by = bin_width)
+event_max <- DF %>%
+  mutate(bin = floor(authors.n / bin_width) * bin_width) %>%
+  count(keyword, bin) %>%
+  complete(keyword, bin = bin_starts, fill = list(n = 0)) %>%
+  arrange(keyword, bin) %>%
+  group_by(keyword) %>%
+  summarise(max_size = {
+      failed <- which(bin >= bin_width & n < min_in_bin)
+      if (length(failed) == 0) max(bin) + bin_width else bin[failed[1]]
+    }, .groups = "drop")
+
+outcome_vars <- c("speed.per", "citation.per", "news.per", "policy.per")
+DF_bin <- DF %>% mutate(bin_x = floor((authors.n - 1) / 3) * 3 + 2)
+
+# Mean of each outcome per bin; grouping columns are passed through via `...`.
+bin_means <- function(df, ...) df %>%
+  group_by(...) %>%
+  summarise(across(all_of(outcome_vars), ~ mean(.x, na.rm = TRUE)), n = n(),
+            .groups = "drop")
+
+# Wide -> long over the four outcomes, as an ordered factor.
+to_long <- function(df) df %>%
+  pivot_longer(all_of(outcome_vars), names_to = "outcome", values_to = "y_per") %>%
+  mutate(outcome = factor(outcome, levels = outcome_vars))
+
+sum_overall_bin <- DF_bin %>%
+  bin_means(bin_x) %>%
+  filter(n >= 10)
+
+sum_event_bin <- DF_bin %>%
+  inner_join(event_max, by = "keyword") %>%
+  filter(bin_x <= max_size) %>%
+  bin_means(keyword, event_label, bin_x) %>%
+  group_by(keyword) %>% filter(n_distinct(bin_x) >= 3) %>% ungroup()
+
+sum_event_long   <- to_long(sum_event_bin)
+sum_overall_long <- to_long(sum_overall_bin)
+DF_long_facet    <- DF %>% select(authors.n, all_of(outcome_vars)) %>% to_long()
+
+fit_curve <- function(x, y, span, n_grid = 300) {
+  ok <- !is.na(x) & !is.na(y); x <- x[ok]; y <- y[ok]
+  if (length(x) < 2 || length(unique(x)) < 2)
+    return(tibble(x_grid = numeric(), y_pred = numeric()))
+  xg <- seq(min(x), max(x), length.out = n_grid)
+  fit <- if (length(unique(x)) >= 4) loess(y ~ x, span = span) else lm(y ~ x)
+  tibble(x_grid = xg,
+         y_pred = as.numeric(predict(fit, newdata = data.frame(x = xg))))
+}
+
+# Smooth y_per over bin_x within each pre-set group (df comes in grouped).
+smooth_curves <- function(df, span) df %>%
+  filter(!is.na(y_per)) %>%
+  group_modify(~ fit_curve(.x$bin_x, .x$y_per, span = span)) %>%
+  ungroup() %>% filter(!is.na(y_pred))
+
+event_smooth_long <- sum_event_long %>%
+  group_by(keyword, event_label, outcome) %>%
+  smooth_curves(span = 1.5)
+overall_smooth_long <- sum_overall_long %>%
+  group_by(outcome) %>%
+  smooth_curves(span = 1.0)
+
+x_depth <- 0.24; y_depth <- 15; d_floor <- 0.04
+x_dens <- density(DF$authors.n[!is.na(DF$authors.n)], from = 1, to = 100,
+                  n = 512, adjust = 4)
+x_violin_df <- tibble(x = x_dens$x, d = x_dens$y / max(x_dens$y, na.rm = TRUE)) %>%
+  mutate(d = pmax(d, d_floor)) %>%
+  tidyr::crossing(outcome = factor(outcome_vars, levels = outcome_vars)) %>%
+  mutate(ymax = 1, ymin = 1 - d * x_depth)
+y_violin_df <- DF_long_facet %>%
+  filter(!is.na(y_per)) %>%
+  group_by(outcome) %>%
+  group_modify(~ {
+    d <- density(.x$y_per, from = 0, to = 1, n = 512, adjust = 2)
+    tibble(y = d$x, d = d$y / max(d$y, na.rm = TRUE))
+  }) %>% ungroup() %>%
+  mutate(d = pmax(d, d_floor), xmax = 100, xmin = 100 - d * y_depth)
+
+panelB <- ggplot() +
+  geom_ribbon(data = x_violin_df,
+              aes(x = x, ymin = ymin, ymax = ymax, group = outcome),
+              fill = "#EDE3CE", color = NA, alpha = 0.70) +
+  geom_ribbon(data = y_violin_df,
+              aes(y = y, xmin = xmin, xmax = xmax, group = outcome),
+              fill = "#EDE3CE", color = NA, alpha = 0.70) +
+  geom_line(data = event_smooth_long,
+            aes(x = x_grid, y = y_pred, group = keyword, colour = event_label),
+            linewidth = 1.0, alpha = 0.80, lineend = "round") +
+  geom_line(data = overall_smooth_long,
+            aes(x = x_grid, y = y_pred, group = outcome),
+            color = "grey25", linewidth = 2.2, alpha = 0.85, lineend = "round") +
+  scale_colour_manual(values = event_colors, guide = "none") +
+  coord_cartesian(xlim = c(1, 100), ylim = c(0, 1), expand = FALSE) +
+  scale_x_continuous(breaks = c(1, 50, 100)) +
+  scale_y_continuous(breaks = c(0, 0.5, 1)) +
+  facet_wrap(~outcome, ncol = 2, scales = "fixed",
+             labeller = as_labeller(panel_titles)) +
+  labs(x = "# of Co-Authors", y = "Percentile") +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold", size = 13, margin = margin(b = 6, t = 0)),
+    panel.spacing = unit(1.6, "lines"),
+    plot.margin = margin(8, 14, 14, 10)
+  )
+```
+
+# Combine (A over B) and save
+
+```{r combine-save, fig.width=20, fig.height=10}
+# Panel labels sit in a slim header row above the panels (rather than overlaid
+# via plot_grid's `labels`, which collides with Panel A's first facet strip).
+label_row <- cowplot::plot_grid(
+  cowplot::ggdraw() + cowplot::draw_label("A", x = 0.01, hjust = 0,
+                                          fontface = "bold", size = 18),
+  cowplot::ggdraw() + cowplot::draw_label("B", x = 0.01, hjust = 0,
+                                          fontface = "bold", size = 18),
+  ncol = 2, rel_widths = c(0.40, 0.60)
+)
+panels <- cowplot::plot_grid(panelA, panelB, ncol = 2,
+                             rel_widths = c(0.40, 0.60))
+combined <- cowplot::plot_grid(label_row, panels, ncol = 1,
+                               rel_heights = c(0.035, 0.965))
+
+out_path <- file.path(fig_dir, "btmobile25a_Figure2.png")
+ggsave(out_path, combined, width = 20, height = 10, dpi = 300, bg = "white")
+```

@@ -1,0 +1,30 @@
+flowchart LR
+    ARAW[("altmetric_raw.csv<br/>LICENSED, stays local")]:::stay
+    SIM["altmetric_simulate.R"]:::share
+    SIMD[("SIMULATED counts<br/>+ fitted parameters")]:::simd
+
+    PAPERS[("papers.Rds")]:::data
+    PAUTH[("paper_authors.parquet")]:::data
+    EXP[("analysis_exports.Rds<br/>varimp · fit_comparison")]:::data
+    OTHER[("geocode · WGI<br/>DOI bridge")]:::data
+
+    AJ["R/altmetric_join.R"]:::share
+    MKS["make_share.R<br/>assemble + certify"]:::share
+    BUNDLE(["OSF bundle<br/>737 MB"]):::out
+    VS["verify_share.R"]:::share
+    OK(["speed + citations reproduce<br/>news + policy diverge"]):::out
+
+    ARAW -- "summary parameters only" --> SIM --> SIMD
+    SIMD --> AJ
+    PAPERS --> AJ
+    AJ -- "rebuild papers.Rds<br/>+ ml_data.parquet" --> MKS
+    PAUTH --> MKS
+    EXP --> MKS
+    OTHER --> MKS
+    MKS --> BUNDLE --> VS --> OK
+
+    classDef stay  fill:#D55E00,color:#fff,stroke:#622,stroke-width:1px;
+    classDef share fill:#0072B2,color:#fff,stroke:#024,stroke-width:1px;
+    classDef simd  fill:#CC79A7,color:#fff,stroke:#734,stroke-width:1px;
+    classDef data  fill:#f4f4f4,color:#222,stroke:#999,stroke-width:1px;
+    classDef out   fill:#D55E00,color:#fff,stroke:#622,stroke-width:2px;

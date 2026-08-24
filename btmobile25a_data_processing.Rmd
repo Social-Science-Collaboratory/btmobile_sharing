@@ -1,0 +1,290 @@
+---
+title: "btmobile25a_data_processing"
+output: html_document
+date: "2026-02-19"
+editor_options:
+  chunk_output_type: console
+---
+
+Turns the raw OpenAlex pulls into the two tables the rest of the project reads.
+
+The raw files are awkward to work with. Each paper's authors sit in a nested
+list inside that paper's own row, and every author carries a further nested list
+of their affiliations. All that nesting makes the files very large: one event
+alone can take several gigabytes of memory, and the 25 events together do not
+fit. So this script opens one event file at a time, flattens the authors while
+that file is open, and never holds more than one event's raw data at once.
+
+It produces two tables:
+
+- `btmobile25a_papers.Rds`, one row per paper, holding only simple values like
+  dates, counts, and the number of authors. This is what the analysis scripts
+  load, through `load_papers()`.
+- `btmobile25a_paper_authors.parquet`, one row for each author on each paper
+  (and a further row per affiliation, for authors who list more than one).
+  Geocoding, the author metrics, the map, and the per-paper summaries below all
+  work from this. Its `paper_id` column matches `id` in the papers table.
+
+Phase A does all of the above. Phase B adds the Altmetric mention counts and the
+corresponding author's citation record. It has to run separately because both of
+those come from pulls that can only happen after Phase A produces the DOI list
+they take as input.
+
+```{r set.env}
+source("setup.R")            # all packages load here (arrow, countrycode, ISOcodes, tidyr via tidyverse, ...)
+
+data_dir   <- Sys.getenv("data_dir")
+oa_dir     <- file.path(data_dir, "OpenAlex")
+per_kw_dir <- file.path(oa_dir, "per_keyword")
+```
+
+# Phase A — build core tables (streaming, one keyword file at a time)
+
+## Helpers
+
+```{r helpers}
+valid_iso639  <- tolower(ISOcodes::ISO_639_2$Alpha_2)
+keyword_dates <- read_csv("btmobile_keywords.csv", show_col_types = FALSE) %>%
+  select(keyword = search_term, event_date = approximate_date)
+
+bin_breaks <- c(-Inf, 4, 9, 19, 29, 39, 49, 59, 69, 79, 89, 99, Inf)
+bin_labels <- c("1 - 4", "5 - 9", "10 - 19", "20 - 29", "30 - 39",
+                "40 - 49", "50 - 59", "60 - 69", "70 - 79", "80 - 89",
+                "90 - 99", "100 +")
+
+# Paper-level scalar table for one keyword file (no nested columns).
+make_papers <- function(df) {
+  df %>%
+    filter(type == "article", lengths(authorships) > 0) %>%
+    left_join(keyword_dates, by = "keyword") %>%
+    mutate(
+      publication_date = as.Date(publication_date),
+      speed = as.numeric(publication_date - event_date)
+    ) %>%
+    filter(speed > 0, speed < (365 * 3)) %>%
+    filter(!str_detect(title, regex(
+      "Transactions of|Transactions on|Conference|Annual meeting|Symposium|Proceedings of|Table of Contents",
+      ignore_case = TRUE))) %>%
+    mutate(
+      authors.n = map_int(authorships, nrow),
+      size.bin  = cut(authors.n, breaks = bin_breaks, labels = bin_labels),
+      n_references = referenced_works_count,
+      language = tolower(language),
+      language = if_else(language %in% valid_iso639, language, NA_character_),
+      domain = map_chr(topics, ~ {
+        if (is.null(.x) || nrow(.x) == 0) return(NA_character_)
+        val <- .x$display_name[.x$type == "domain"]
+        if (length(val) == 0) NA_character_ else val[[1]]
+      })
+    ) %>%
+    select(id, keyword, title, doi, language, is_oa,
+           publication_year, publication_date, speed,
+           cited_by_count, authors.n, size.bin, domain, n_references)
+}
+
+# Long paper x author x affiliation table for one keyword file, restricted to
+# the papers that survived make_papers() (keep_ids).
+make_paper_authors <- function(df, keep_ids) {
+  df %>%
+    filter(id %in% keep_ids) %>%
+    select(paper_id = id, authorships) %>%
+    unnest(authorships, keep_empty = TRUE) %>%
+    rename(au_id = id, au_name = display_name) %>%
+    group_by(paper_id) %>%
+    mutate(au_order = row_number()) %>%
+    ungroup() %>%
+    unnest(affiliations, keep_empty = TRUE, names_sep = "_") %>%
+    rename(
+      institution_id           = affiliations_id,
+      institution_display_name = affiliations_display_name,
+      institution_country_code = affiliations_country_code,
+      institution_type         = affiliations_type
+    ) %>%
+    group_by(paper_id, au_order) %>%
+    mutate(aff_order = row_number()) %>%
+    ungroup() %>%
+    select(paper_id, au_order, au_id, au_name, author_position,
+           is_corresponding, aff_order, institution_id,
+           institution_display_name, institution_country_code,
+           institution_type)
+}
+```
+
+## Stream each keyword file
+
+For each event file: read it, pull out the paper rows, and write that file's
+author rows straight to disk as their own Parquet file. The paper rows are small
+enough to keep collecting in memory as we go; the author rows are not, which is
+why they go out to disk one file at a time.
+
+```{r stream}
+files       <- list.files(per_kw_dir, pattern = "[.]Rds$", full.names = TRUE)
+staging_dir <- file.path(oa_dir, "paper_authors_staging")
+unlink(staging_dir, recursive = TRUE)
+dir.create(staging_dir, showWarnings = FALSE)
+
+papers_acc <- vector("list", length(files))
+
+for (i in seq_along(files)) {
+  df <- readRDS(files[[i]])
+  pf <- make_papers(df)
+  papers_acc[[i]] <- pf
+  if (nrow(pf) > 0) {
+    write_parquet(make_paper_authors(df, pf$id),
+                  file.path(staging_dir, sprintf("part_%02d.parquet", i)))
+  }
+  cat(sprintf("[%2d/%d] %-50s %d papers\n", i, length(files),
+              basename(files[[i]]), nrow(pf)))
+  rm(df, pf); gc(verbose = FALSE)
+}
+```
+
+## Deduplicate papers, then consolidate the author table
+
+Papers are de-duplicated on DOI first, then on OpenAlex id. Papers with no DOI
+are set aside during the first step, since otherwise they would all look like
+duplicates of each other. 
+
+The author files are then cut down to the papers that survived and de-duplicated in turn
+
+```{r dedup-consolidate}
+papers <- bind_rows(papers_acc)
+rm(papers_acc); gc(verbose = FALSE)
+
+papers_na <- papers %>% filter(is.na(doi))
+papers <- papers %>%
+  distinct(doi, .keep_all = TRUE) %>%
+  bind_rows(papers_na) %>%
+  distinct(id, .keep_all = TRUE) %>%
+  arrange(id)
+rm(papers_na)
+
+surviving_ids <- papers$id
+
+paper_authors <- open_dataset(staging_dir) %>%
+  filter(paper_id %in% surviving_ids) %>%
+  collect() %>%
+  distinct()
+
+write_parquet(paper_authors,
+              file.path(oa_dir, "btmobile25a_paper_authors.parquet"))
+unlink(staging_dir, recursive = TRUE)
+cat("paper_authors:", nrow(paper_authors), "rows\n")
+```
+
+## Per-paper author summaries
+
+How many institutions and countries a paper spans, whether any author is
+outside academia, and who the corresponding author is. All of it comes from the
+author table built above, and is joined back onto `papers`.
+
+```{r author-summaries}
+inst_summary <- paper_authors %>%
+  group_by(paper_id) %>%
+  summarise(
+    unique_institutions  = n_distinct(institution_id[!is.na(institution_id)]),
+    unique_country_codes = n_distinct(institution_country_code[!is.na(institution_country_code)]),
+    has_nonacademic      = any(institution_type != "education", na.rm = TRUE),
+    .groups = "drop"
+  )
+
+corresponding_author <- paper_authors %>%
+  filter(is_corresponding, aff_order == 1) %>%
+  arrange(paper_id, au_order, au_id, institution_country_code, institution_type) %>%
+  distinct(paper_id, .keep_all = TRUE) %>%
+  transmute(paper_id,
+            corr_au_id        = au_id,
+            corr_au_country   = institution_country_code,
+            corr_au_inst_type = institution_type)
+
+primary_region <- paper_authors %>%
+  mutate(region = countrycode(institution_country_code, "iso2c", "region",
+                              warn = FALSE)) %>%
+  filter(!is.na(region)) %>%
+  count(paper_id, region) %>%
+  group_by(paper_id) %>%
+  slice_max(n, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  transmute(paper_id, primary_region = region)
+
+papers <- papers %>%
+  left_join(inst_summary,   by = c("id" = "paper_id")) %>%
+  left_join(corresponding_author, by = c("id" = "paper_id")) %>%
+  left_join(primary_region, by = c("id" = "paper_id"))
+
+saveRDS(papers, file.path(oa_dir, "btmobile25a_papers.Rds"))
+cat("papers:", nrow(papers), "rows,", ncol(papers), "cols\n")
+```
+
+## Export deduplicated DOI/ID list for the Altmetric pull
+
+The list of DOIs to look up in Altmetric, one row per paper. Altmetric's web
+export caps how many can be submitted at once, so the list is split into files of
+400,000 rows.
+
+```{r doi-export}
+doi_list <- papers %>%
+  filter(!is.na(doi), doi != "") %>%
+  distinct(doi, .keep_all = TRUE) %>%
+  distinct(id, .keep_all = TRUE) %>%
+  select(id, doi, title) %>%
+  arrange(desc(doi))
+
+max_rows <- 400000
+doi_dir  <- file.path(data_dir, "Altmetric", "doi_list")
+dir.create(doi_dir, recursive = TRUE, showWarnings = FALSE)
+
+for (i in seq_len(ceiling(nrow(doi_list) / max_rows))) {
+  write.csv(
+    doi_list[(max_rows * (i - 1) + 1):min(nrow(doi_list), max_rows * i), ],
+    file = file.path(doi_dir, paste0("btmobile25a_data_doi_", i, ".csv")),
+    row.names = FALSE
+  )
+}
+```
+
+# Phase B — enrich papers (after Altmetric + author-metric pulls)
+
+Run this phase after the Altmetric export and the author-metrics pull have both
+finished. It reloads `papers`, adds their columns, and saves it again.
+
+```{r reload-papers}
+papers <- readRDS(file.path(oa_dir, "btmobile25a_papers.Rds"))
+```
+
+## Altmetric mentions
+
+```{r altmetric}
+altmetric_data <- read_altmetric(
+  raw_file = file.path(data_dir, "Altmetric", "btmobile25a_altmetric_raw.csv"),
+  doi_dir  = file.path(data_dir, "Altmetric", "doi_list")
+)
+
+saveRDS(altmetric_data,
+        file.path(data_dir, "Altmetric", "btmobile25a_altmetric_processed.Rds"))
+
+papers <- attach_altmetric(papers, altmetric_data)
+```
+
+## Corresponding-author bibliometric metrics
+
+```{r corr-author-metrics}
+author_metrics <- readRDS(file.path(oa_dir, "btmobile25a_corr_author_metrics.Rds"))
+
+papers <- papers %>%
+  left_join(
+    author_metrics %>%
+      select(au_id,
+             corr_au_h_index       = h_index,
+             corr_au_i10_index     = i10_index,
+             corr_au_2yr_citedness = two_yr_mean_citedness),
+    by = c("corr_au_id" = "au_id")
+  )
+```
+
+## Save enriched papers
+
+```{r save-enriched}
+saveRDS(papers, file.path(oa_dir, "btmobile25a_papers.Rds"))
+cat("enriched papers:", nrow(papers), "rows,", ncol(papers), "cols\n")
+```

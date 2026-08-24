@@ -1,0 +1,112 @@
+---
+title: "How we pulled papers from OpenAlex"
+output: word_document
+date: "2026-05-18"
+---
+
+# Purpose
+
+This document explains **how** we built the paper corpus from OpenAlex, so a
+reader can follow the logic. It is a walkthrough, not a turnkey reproduction
+script. The version we actually ran wrapped these calls in retry/backoff,
+per-window resume markers, and a completeness check against OpenAlex's live
+record count. This was helpful for overnight pulls, but noise if you just
+want to understand what happened. Here we keep the two ideas that matter: the ordinary single-call pull, and the month-splitting we needed for a handful of very dense events.
+
+# Setup
+```{r set.env}
+source("setup.R")
+
+data_dir <- Sys.getenv("data_dir")
+
+# set OpenAlex API key if you have one
+options(openalexR.apikey = Sys.getenv("openalexR.apikey"))
+
+# Per-keyword cache directory. Each event is saved as its own .Rds file.
+per_kw_dir <- file.path(data_dir, "OpenAlex", "per_keyword")
+dir.create(per_kw_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Events denser than this are pulled month-by-month instead of in one call.
+THRESHOLD <- 50000L
+```
+
+# Keyword list
+
+Each of the 25 events has a search term and a ±3-year window around the event
+year.
+```{r}
+keywords <- read_csv("btmobile_keywords.csv", show_col_types = FALSE) %>%
+  select(search_term, event_year) %>%
+  mutate(
+    from_date = glue("{event_year - 3}-01-01"),
+    to_date   = glue("{event_year + 3}-12-31")
+  )
+```
+
+# The ordinary pull
+
+Most events are small enough to fetch in a single call. We ask OpenAlex for every
+"work" matching the search term inside the event window, flatten the nested
+response to a data frame, and tag each row with the keyword so downstream
+processing can join it back to the event.
+```{r}
+fetch_window <- function(search, from, to) {
+  oa_fetch(
+    entity = "works", search = search, output = "list",
+    from_publication_date = from, to_publication_date = to
+  ) %>%
+    works2df() %>%
+    mutate(keyword = search)
+}
+```
+
+# The hard case: dense events
+
+A few events (COVID-19, ChatGPT, the 2008 financial crisis) match far more papers
+than OpenAlex will reliably return in one paginated pull. For those, we split the
+event window into one-month slices, fetch each slice with the same
+`fetch_window()` above, and stack them.
+```{r}
+# Inclusive one-month windows spanning [start, end].
+month_windows <- function(start, end) {
+  starts <- seq(as.Date(start), as.Date(end), by = "month")
+  ends   <- c(starts[-1], seq(tail(starts, 1), by = "month", length.out = 2)[2]) - 1
+  tibble(from = as.character(starts), to = as.character(ends))
+}
+
+fetch_by_month <- function(search, from, to) {
+  month_windows(from, to) %>%
+    pmap_dfr(function(from, to) fetch_window(search, from, to))
+}
+```
+
+# Pulling every event
+
+For each event we ask OpenAlex how many records the window holds (`count_only`),
+then take the single-call path or the month-split path accordingly, and save the
+result to its own `.Rds` in `per_keyword/`.
+```{r}
+slugify <- function(x) str_replace_all(x, "[^A-Za-z0-9]+", "_")
+
+for (i in seq_len(nrow(keywords))) {
+  search <- keywords$search_term[i]
+  from   <- keywords$from_date[i]
+  to     <- keywords$to_date[i]
+
+  total <- oa_fetch(entity = "works", search = search, count_only = TRUE,
+                    from_publication_date = from, to_publication_date = to)$count
+
+  df <- if (total <= THRESHOLD) fetch_window(search, from, to)
+        else                    fetch_by_month(search, from, to)
+
+  saveRDS(df, file.path(per_kw_dir, paste0(slugify(search), ".Rds")))
+}
+```
+
+# Output
+
+Each event lands as its own `.Rds` in `per_keyword/`. They are deliberately
+**not** merged into one file — the full nested pull is too large to hold in
+memory at once. `btmobile25a_data_processing.Rmd` streams these files one at a
+time to build the flat analysis tables (`btmobile25a_papers.Rds` and
+`btmobile25a_paper_authors.parquet`), deduplicating on `doi`/`id`.
