@@ -1,0 +1,255 @@
+---
+title: "Supplementary Information: Faster alone vs. further together: The speed and impact of researchers' responses to societal crises"
+format:
+  docx:
+    fig-width: 8
+    fig-height: 6
+# No pandoc "smart" typography: the keyword strings are literal OpenAlex queries,
+# so their straight quotes must stay straight.
+from: markdown-smart
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Prepares every table and figure below; the later chunks only render in-memory
+# objects. The repo's shared code uses root-relative paths, so hop out of writing/
+# before sourcing. knitr restores the working directory after this chunk.
+proj <- if (basename(getwd()) == "writing") normalizePath("..") else normalizePath(".")
+setwd(proj)
+
+suppressMessages(source("setup.R"))   # libs, set.seed(1967), theme_classic, load_papers()
+suppressMessages(library(knitr))
+source("R/event_labels.R")            # facet_labels, event_order
+
+data_dir <- Sys.getenv("data_dir")
+
+# Manuscript export from AnalysisExport.qmd; used for Table 3 so the descriptives
+# match the main text rather than being recomputed here.
+exports <- readRDS(file.path(data_dir, "exports", "btmobile25a_analysis_exports.Rds"))
+
+outcome_cols <- c(speed = "speed.per", citation = "citation.per",
+                  news = "news.per", policy = "policy.per")
+outcome_labs <- c(speed = "Response Speed", citation = "Scholarly Mentions",
+                  news = "News Mentions", policy = "Policy Mentions")
+outcome_pal  <- c("Response Speed"     = "#009E73",
+                  "Scholarly Mentions" = "#CC79A7",
+                  "News Mentions"      = "#0072B2",
+                  "Policy Mentions"    = "#D55E00")
+
+DF <- load_papers()
+
+# SI Table 1: sampled crises, N before / after
+# Counts come from the focusing-events cache, streamed from the raw +/-3yr pulls
+# (so pre-event papers survive) with the analysis set's content filters. Yearly
+# bin centres are +/-182.5, +/-547.5, ..., so none falls on 0. Rebuild with
+#   Rscript data_generation/btmobile25a_focusing_events.R --rebuild
+agg <- readRDS("figure/btmobile25a_focusing_events_data.Rds")
+ba <- agg %>%
+  group_by(clean_label) %>%
+  summarise(N_before = sum(n[bin < 0]),
+            N_after  = sum(n[bin > 0]), .groups = "drop")
+
+tbl1 <- read_csv("btmobile_keywords.csv", show_col_types = FALSE) %>%
+  mutate(clean_label = unname(facet_labels[event])) %>%
+  left_join(ba, by = "clean_label") %>%
+  mutate(clean_label = factor(clean_label, levels = event_order)) %>%
+  arrange(clean_label) %>%
+  transmute(Event = as.character(clean_label),
+            Date  = format(as.Date(approximate_date), "%b %d, %Y"),
+            Keywords = search_term,
+            N_before, N_after)
+
+# SI Figure 1: per-size.bin means, standardized and pooled
+# Standardized uses the within-event percentiles already on DF; pooled re-ranks
+# each outcome across all records, with no per-event grouping.
+summ_by_bin <- function(df) {
+  df %>%
+    filter(size.bin != "100 +") %>%
+    group_by(size.bin) %>%
+    summarise(across(all_of(unname(outcome_cols)),
+                     list(mean = ~mean(.x, na.rm = TRUE),
+                          sd   = ~sd(.x, na.rm = TRUE)),
+                     .names = "{.col}__{.fn}"),
+              N = n(), .groups = "drop") %>%
+    pivot_longer(cols = matches("__"),
+                 names_to = c("outcome", ".value"), names_sep = "__") %>%
+    mutate(outcome = factor(
+             unname(outcome_labs[names(outcome_cols)[match(outcome, outcome_cols)]]),
+             levels = unname(outcome_labs)),
+           size.bin = droplevels(size.bin))
+}
+
+DFp <- DF %>% mutate(
+  speed.per    = percent_rank(-speed),
+  citation.per = percent_rank(cited_by_count),
+  news.per     = percent_rank(news),
+  policy.per   = percent_rank(Policy.mentions))
+
+# Both estimates are percentiles on [0, 1], so the pooled mean overlays directly
+# on the standardized one.
+fig1_df <- summ_by_bin(DF) %>%
+  left_join(summ_by_bin(DFp) %>% select(size.bin, outcome, mean_pooled = mean),
+            by = c("size.bin", "outcome"))
+
+# Diamond = standardized mean, whisker = +/-1 SD, open circle = pooled mean.
+plot_sizebin <- function(df) {
+  ggplot(df, aes(x = size.bin, colour = outcome)) +
+    geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd),
+                  width = 0.28, linewidth = 0.5, na.rm = TRUE) +
+    geom_point(aes(y = mean, fill = outcome), shape = 23, size = 2.7,
+               stroke = 0.3, na.rm = TRUE) +
+    geom_point(aes(y = mean_pooled), shape = 21, size = 3.6, fill = NA,
+               stroke = 0.7, na.rm = TRUE) +
+    facet_wrap(~ outcome, ncol = 2) +
+    scale_colour_manual(values = outcome_pal, guide = "none") +
+    scale_fill_manual(values = outcome_pal, guide = "none") +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(x = "Team size (co-authors)", y = "Percentile") +
+    theme_classic(base_size = 12) +
+    theme(
+      strip.background = element_blank(),
+      strip.text  = element_text(face = "bold", size = 12, margin = margin(b = 5)),
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+      panel.spacing = unit(1.2, "lines"),
+      plot.margin = margin(6, 12, 6, 6))
+}
+
+# SI Table 2: fixed-effect regression output
+# lmer_ctrl, form_rhs and event_fml come from R/model_spec.R (loaded by setup.R),
+# the same spec AnalysisExport.qmd fits, so the BIC here matches the export.
+fit_all <- function(per) {
+  imap_dfr(form_rhs, function(rhs, nm) {
+    m <- lmer(event_fml(per, rhs), weights = DF$w, data = DF,
+              REML = FALSE, control = lmer_ctrl)
+    b <- fixef(m)
+    # Standard errors from the fixed-effect covariance matrix, name-matched to
+    # fixef(m). vcov() rather than summary(), which would trigger lmerTest's
+    # Satterthwaite machinery for df we do not report here.
+    se <- sqrt(diag(as.matrix(vcov(m))))
+    t1 <- if (nm == "log") "log(authors.n)" else "authors.n"
+    t2 <- if (nm == "quadratic") "I(authors.n^2)" else NA_character_
+    tibble(Model = nm,
+           B0  = unname(b["(Intercept)"]),
+           SE0 = unname(se["(Intercept)"]),
+           B1  = unname(b[t1]),
+           SE1 = unname(se[t1]),
+           B2  = if (is.na(t2)) NA_real_ else unname(b[t2]),
+           SE2 = if (is.na(t2)) NA_real_ else unname(se[t2]),
+           N   = nobs(m),
+           BIC = BIC(m))
+  })
+}
+tbl2 <- imap_dfr(outcome_cols,
+                 ~mutate(fit_all(.x), Outcome = outcome_labs[[.y]], .before = 1))
+
+# SI Table 3: collaboration-category descriptives
+# One row per team category with N and {outcome}_{mean,sd,med}, taken from the
+# manuscript export. Kept numeric here and formatted in the render chunk.
+tbl3 <- exports$team_cat$summary %>%
+  mutate(team_cat = factor(team_cat,
+                           levels = c("solo", "small (2-4)", "big (5-9)", "mass (10+)"))) %>%
+  arrange(team_cat)
+
+# number formatting (docx: plain text / unicode, no LaTeX)
+comma <- function(x) ifelse(is.na(x), "", formatC(x, format = "d", big.mark = ","))
+sig3  <- function(x) ifelse(is.na(x), "", formatC(signif(x, 3), format = "g"))
+
+```
+
+<!-- ======================= SI TABLE 1 ======================= -->
+
+```{r}
+#| label: si-descriptives-table
+
+# Category labels, and digits per outcome: speed in whole days, mentions to two.
+cat_labs <- c("solo" = "Solo (1)", "small (2-4)" = "Small (2–4)",
+              "big (5-9)" = "Medium (5–9)", "mass (10+)" = "Large (10+)")
+outc <- tribble(
+  ~stem,             ~lab,                  ~dig,
+  "speed",           "Days to publication", 0,
+  "cited_by_count",  "Scholarly mentions",  2,
+  "news",            "News mentions",       2,
+  "Policy.mentions", "Policy mentions",     2)
+
+# One block of four category rows per outcome, labelled as in Table S2.
+tbl3_disp <- pmap_dfr(outc, function(stem, lab, dig)
+  tbl3 %>% transmute(
+    Outcome     = lab,
+    `Team size` = unname(cat_labs[as.character(team_cat)]),
+    # Per-outcome N, not the category row count: news and policy are NA for the
+    # papers without a DOI, so those means rest on a smaller sample.
+    N           = comma(.data[[paste0(stem, "_n")]]),
+    Mean   = formatC(.data[[paste0(stem, "_mean")]], format = "f", digits = dig, big.mark = ","),
+    SD     = formatC(.data[[paste0(stem, "_sd")]],   format = "f", digits = dig, big.mark = ","),
+    Median = comma(round(.data[[paste0(stem, "_med")]])))) %>%
+  group_by(Outcome) %>%
+  mutate(Outcome = ifelse(row_number() == 1, Outcome, "")) %>%
+  ungroup()
+
+kable(tbl3_disp, align = c("l", "l", "r", "r", "r", "r"),
+      caption = paste(
+        "Table S1. Descriptive statistics for each team size category. For each team size category, the number of papers contributing to the outcome, and the mean, standard deviation, and median values for each modeled outcome. N is lower for news and policy mentions, which require a DOI to match an Altmetric record."))
+```
+
+<!-- ======================= SI TABLE 2 ======================= -->
+
+```{r}
+#| label: si-regression-table
+
+tbl2_disp <- tbl2 %>%
+  transmute(
+    Outcome,
+    Model = recode(Model, linear = "Linear", quadratic = "Quadratic", log = "Logarithmic"),
+    `β₀` = sig3(B0),
+    `SE β₀` = sig3(SE0),
+    `β₁` = sig3(B1),
+    `SE β₁` = sig3(SE1),
+    `β₂` = sig3(B2),
+    `SE β₂` = sig3(SE2),
+    N = comma(N),
+    BIC = comma(BIC)) %>%
+  # print each outcome label once, on its first row
+  group_by(Outcome) %>%
+  mutate(Outcome = ifelse(row_number() == 1, Outcome, "")) %>%
+  ungroup()
+
+kable(tbl2_disp, align = c("l", "l", rep("r", 8)),
+      caption = paste(
+        "Table S2. Summary of regression output. For each outcome, estimates and standard errors for linear, quadratic, and logarithmic links with team size from mixed-effect regression with random intercepts for each sampled crisis. N is the number of papers entering each fit; it is lower for news and policy mentions, which require a DOI to match an Altmetric record. To compare model fit, Bayesian Information Criterion (BIC) are also reported."))
+```
+
+{{< pagebreak >}}
+
+<!-- ======================= SI TABLE 3 ======================= -->
+
+```{r}
+#| label: si-crises-table
+
+tbl1_disp <- tbl1 %>%
+  transmute(Event,
+            `≈ Date` = Date,
+            `Keyword search terms` = Keywords,
+            `N before` = comma(N_before),
+            `N after`  = comma(N_after))
+
+kable(tbl1_disp,
+      align = c("l", "l", "l", "r", "r"),
+      caption = paste(
+        "Table S3. Sampled crises and researchers' responses. Each sampled crisis, the approximate date it entered mainstream awareness, the OpenAlex keyword search string, and the number of records discovered in the three years before and after the event."))
+```
+
+<!-- ======================= SI FIGURE 1 ======================= -->
+
+```{r}
+#| label: si-sizebin-figure
+#| fig-width: 8
+#| fig-height: 6
+#| fig-cap: "Figure S1. Mean speed and impact of crisis responses, across a variety of team sizes. For each team-size category (x-axis), the mean speed and number of mentions in scholarly, news, and policy documents (panels). Values are expressed as percentiles, standardized (diamonds) and non-standardized (circle) across events. Error bars represent ±1 standard deviation."
+plot_sizebin(fig1_df)
+```

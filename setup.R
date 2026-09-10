@@ -2,19 +2,32 @@
 # general script for setting up environment in R
 #########
 
-# load libraries
-library('tidyverse')
-library('glue')
-library('arrow')         # parquet read/write (paper_authors, ML tables)
-library('openalexR')     # OpenAlex API client
-library('countrycode')   # region lookups (data processing)
-library('ISOcodes')      # language validation (data processing)
-library('lme4')
-library('lmerTest')      # adds p-values to lmer summaries
-library('cowplot')       # multi-panel figures
-library('sf')            # spatial geometry (map)
-library('rnaturalearth') # country basemaps (map)
-library('rnaturalearthdata')
+# Packages every script needs. Anything missing is installed from CRAN on first
+# run, so a fresh machine needs only R itself.
+.btm_pkgs <- c(
+  'tidyverse',
+  'glue',
+  'arrow',            # parquet read/write (paper_authors, ML tables)
+  'openalexR',        # OpenAlex API client
+  'countrycode',      # region lookups (data processing)
+  'ISOcodes',         # language validation (data processing)
+  'lme4',
+  'lmerTest',         # adds p-values to lmer summaries
+  'cowplot',          # multi-panel figures
+  'sf',               # spatial geometry (map)
+  'rnaturalearth',    # country basemaps (map)
+  'rnaturalearthdata'
+)
+
+.btm_missing <- .btm_pkgs[!vapply(.btm_pkgs, requireNamespace, logical(1),
+                                  quietly = TRUE)]
+if (length(.btm_missing)) {
+  message("Installing missing packages: ", paste(.btm_missing, collapse = ", "))
+  install.packages(.btm_missing, repos = "https://cloud.r-project.org")
+}
+
+invisible(lapply(.btm_pkgs, library, character.only = TRUE))
+rm(.btm_pkgs, .btm_missing)
 
 # OpenAlex polite-pool API mailing key
 options(openalexR.mailto = Sys.getenv("openalexR.mailto"))

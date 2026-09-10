@@ -1,0 +1,34 @@
+.Rproj.user
+.Renviron
+.DS_Store
+.venv/
+.venv-ml/
+/.claude
+__pycache__/
+*.pyc
+
+# Word lock files
+~$*
+
+# Quarto render residue in writing/: the PNAS extension's class/style/bib files
+# are copied out of writing/_extensions/ on every render, and the .tex is the
+# intermediate LaTeX. Patterns (not a file list) so new extension files are
+# covered too; these match writing/ only, never writing/_extensions/.
+writing/*.ldf
+writing/*.sty
+writing/*.cls
+writing/*.bst
+writing/*.tex
+# ...but title.tex is a hand-authored template partial the manuscript YAML
+# references, not render residue, so it must stay tracked.
+!writing/title.tex
+
+# Quarto HTML render output at the repo root (e.g. AnalysisExport.html)
+/*.html
+/*_files/
+
+# temporary human code-review packet
+review/
+
+# release tarballs, if one ever gets built in the repo rather than $data_dir
+*.tar.gz

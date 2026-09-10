@@ -41,28 +41,41 @@ qagg <- agg %>%
   group_by(clean_label) %>% mutate(prop = n / sum(n)) %>% ungroup() %>%
   mutate(clean_label = factor(clean_label, levels = event_order))
 
+# Facet strips: the year is already carried by the x axis ("Years Since Event"),
+# so drop it from the crisis name, then wrap what is left to the facet width.
+strip_year_wrap <- function(labels) {
+  labels[[1]] <- sub("\\s*\\(\\d{4}\\)$", "", labels[[1]])
+  label_wrap_gen(width = 22)(labels)
+}
+
 panelA <- ggplot(qagg, aes(bin, prop, fill = clean_label)) +
   geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40",
-             linewidth = 0.45) +
+             linewidth = 0.16) +
   geom_area(alpha = 0.52) +
   scale_fill_manual(values = event_colors, guide = "none") +
   scale_x_continuous(breaks = c(-WINDOW, 0, WINDOW), labels = c("-3", "0", "+3"),
                      limits = c(-WINDOW, WINDOW), expand = c(0, 0)) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
-  facet_wrap(~ clean_label, ncol = 5, scales = "free_y") +
+  facet_wrap(~ clean_label, ncol = 5, scales = "free_y",
+             labeller = strip_year_wrap) +
   labs(x = "Years Since Event", y = "% of Papers") +
-  theme_classic(base_size = 11) +
+  theme_classic(base_size = 11, base_line_size = 11 / 22 * (7 / 20),
+                base_rect_size = 11 / 22 * (7 / 20)) +
   theme(
     strip.background = element_blank(),
     strip.text   = element_text(face = "bold", size = 7, colour = "grey15",
                                 margin = margin(b = 1, t = 3)),
-    axis.title   = element_text(size = 9),
-    axis.text.x  = element_text(size = 7),
+    axis.title   = element_text(size = 10),
+    axis.text.x  = element_text(size = 8),
     axis.text.y  = element_blank(),
+    # Panel B's y tick labels push its axis title ~19 pt further left. Widening
+    # this margin by the same amount makes the two y titles line up as well as
+    # the panels, which plot_grid's align/axis already handles.
+    axis.title.y = element_text(margin = margin(r = 22)),
     axis.ticks.y = element_blank(),
     axis.line.x  = element_line(colour = "grey50"),
     panel.spacing = unit(0.7, "lines"),
-    plot.margin  = margin(4, 8, 4, 4)
+    plot.margin  = margin(14, 8, 4, 4)
   )
 ```
 
@@ -170,10 +183,10 @@ panelB <- ggplot() +
               fill = "#EDE3CE", color = NA, alpha = 0.70) +
   geom_line(data = event_smooth_long,
             aes(x = x_grid, y = y_pred, group = keyword, colour = event_label),
-            linewidth = 1.0, alpha = 0.80, lineend = "round") +
+            linewidth = 0.35, alpha = 0.80, lineend = "round") +
   geom_line(data = overall_smooth_long,
             aes(x = x_grid, y = y_pred, group = outcome),
-            color = "grey25", linewidth = 2.2, alpha = 0.85, lineend = "round") +
+            color = "grey25", linewidth = 0.77, alpha = 0.85, lineend = "round") +
   scale_colour_manual(values = event_colors, guide = "none") +
   coord_cartesian(xlim = c(1, 100), ylim = c(0, 1), expand = FALSE) +
   scale_x_continuous(breaks = c(1, 50, 100)) +
@@ -181,32 +194,36 @@ panelB <- ggplot() +
   facet_wrap(~outcome, ncol = 2, scales = "fixed",
              labeller = as_labeller(panel_titles)) +
   labs(x = "# of Co-Authors", y = "Percentile") +
-  theme_classic(base_size = 12) +
+  theme_classic(base_size = 12, base_line_size = 12 / 22 * (7 / 20),
+                base_rect_size = 12 / 22 * (7 / 20)) +
   theme(
     strip.background = element_blank(),
-    strip.text = element_text(face = "bold", size = 13, margin = margin(b = 6, t = 0)),
+    strip.text = element_text(face = "bold", size = 11, margin = margin(b = 6, t = 0)),
+    axis.title = element_text(size = 10),
+    axis.text  = element_text(size = 8),
     panel.spacing = unit(1.6, "lines"),
-    plot.margin = margin(8, 14, 14, 10)
+    plot.margin = margin(14, 14, 14, 10)
   )
 ```
 
 # Combine (A over B) and save
 
-```{r combine-save, fig.width=20, fig.height=10}
-# Panel labels sit in a slim header row above the panels (rather than overlaid
-# via plot_grid's `labels`, which collides with Panel A's first facet strip).
-label_row <- cowplot::plot_grid(
-  cowplot::ggdraw() + cowplot::draw_label("A", x = 0.01, hjust = 0,
-                                          fontface = "bold", size = 18),
-  cowplot::ggdraw() + cowplot::draw_label("B", x = 0.01, hjust = 0,
-                                          fontface = "bold", size = 18),
-  ncol = 2, rel_widths = c(0.40, 0.60)
-)
-panels <- cowplot::plot_grid(panelA, panelB, ncol = 2,
-                             rel_widths = c(0.40, 0.60))
-combined <- cowplot::plot_grid(label_row, panels, ncol = 1,
-                               rel_heights = c(0.035, 0.965))
+```{r combine-save, fig.width=7, fig.height=8.7}
+# Stacked A-over-B (rather than side by side): at the 7 in print width a 40/60
+# split leaves Panel A only 0.56 in per facet, too narrow for the crisis names at
+# a legible size. Full width gives each facet 1.3 in.
+# align = "v" with axis = "lr" pads the narrower plot so both panels' plotting
+# regions share the same left and right edges. Panel B carries y tick labels and
+# Panel A does not, so without it the two axis lines stand at different x.
+panels <- cowplot::plot_grid(panelA, panelB, ncol = 1,
+                             rel_heights = c(0.46, 0.54),
+                             align = "v", axis = "lr")
+# The letters are drawn over the panels' top margins. Giving them their own header
+# rows in the plot_grid, as before, would exclude the panels from the alignment.
+combined <- cowplot::ggdraw(panels) +
+  cowplot::draw_plot_label(c("A", "B"), x = c(0.002, 0.002), y = c(1, 0.54),
+                           size = 11)
 
 out_path <- file.path(fig_dir, "btmobile25a_Figure2.png")
-ggsave(out_path, combined, width = 20, height = 10, dpi = 300, bg = "white")
+ggsave(out_path, combined, width = 7, height = 8.7, dpi = 300, bg = "white")
 ```

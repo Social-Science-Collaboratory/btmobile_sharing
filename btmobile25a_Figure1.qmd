@@ -36,7 +36,7 @@ event_dates <- keywords %>%
         end_date    = start_date + years(3)
     ) %>%
     mutate(date_range = paste0(
-        format(start_date, "%B %Y"), " \u2013 ", format(end_date, "%B %Y")
+        format(start_date, "%b %Y"), " \u2013 ", format(end_date, "%b %Y")
     )) %>%
     select(clean_label, date_range) %>%
     deframe()
@@ -72,9 +72,9 @@ bar_data <- team_sizes %>%
 bar_xmin <- -16500000
 bar_xmax <-  16500000
 bar_width <- bar_xmax - bar_xmin
-bar_ytop  <- -10900000
-bar_ybot  <- -11700000
-text_y    <- -9800000
+bar_ytop  <- -16200000
+bar_ybot  <- -17300000
+text_y    <- -14700000
 
 bar_data <- bar_data %>%
     mutate(
@@ -90,7 +90,7 @@ n_labels <- bar_data %>%
         x = 0, y = text_y,
         label = paste0(
             "N = ", format(total, big.mark = ","),
-            " (", event_dates[as.character(event_label)], ")"
+            "\n", event_dates[as.character(event_label)]
         )
     )
 
@@ -160,8 +160,8 @@ event_counts <- event_counts %>%
         n_total = n_conn + n_pts,
         point_alpha = pmin(pmax(3 / sqrt(n_total), 0.002), 0.9),
         curve_alpha = pmin(pmax(1.5 / sqrt(n_total), 0.001), 0.7),
-        point_size = pmin(pmax(15 / n_total^0.25, 0.08), 3),
-        curve_width = pmin(pmax(5 / n_total^0.25, 0.03), 1.5)
+        point_size = pmin(pmax(7.5 / n_total^0.25, 0.04), 1.5),
+        curve_width = pmin(pmax(2.5 / n_total^0.25, 0.015), 0.75)
     )
 ```
 
@@ -215,13 +215,13 @@ n_labels$event_label   <- factor(n_labels$event_label, levels = event_levels)
 
 # Create faceted map figure
 
-```{r facet-figure, fig.width=14, fig.height=16}
+```{r facet-figure, fig.width=7, fig.height=6.4}
 world_robinson <- ne_countries(scale = "medium", returnclass = "sf") %>%
     st_transform(crs = "ESRI:54030")
 
 facet.fig <- ggplot() +
-    geom_sf(data = world_robinson, fill = "grey95", color = "grey80", linewidth = 0.05) +
-    coord_sf(crs = "ESRI:54030", ylim = c(-13000000, 8500000), clip = "off") +
+    geom_sf(data = world_robinson, fill = "grey95", color = "grey80", linewidth = 0.025) +
+    coord_sf(crs = "ESRI:54030", ylim = c(-18500000, 8500000), clip = "off") +
     geom_curve(
         data = DF.map,
         aes(
@@ -243,7 +243,7 @@ facet.fig <- ggplot() +
     geom_rect(
         data = bar_data,
         aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = size_bin),
-        color = "white", linewidth = 0.2
+        color = "white", linewidth = 0.1
     ) +
     scale_fill_manual(
         values = size_greys,
@@ -254,16 +254,17 @@ facet.fig <- ggplot() +
     geom_text(
         data = n_labels,
         aes(x = x, y = y, label = label),
-        size = 1.8, color = "grey30", lineheight = 0.85
+        size = 2.2, vjust = 0, color = "grey30", lineheight = 0.85
     ) +
     scale_colour_manual(values = event_colors, guide = "none") +
-    facet_wrap(~event_label, ncol = 5) +
+    facet_wrap(~event_label, ncol = 5,
+               labeller = label_wrap_gen(width = 18)) +
     cowplot::theme_minimal_grid() +
     theme(
-        strip.text = element_text(size = 7, face = "bold", margin = margin(2, 0, 2, 0)),
+        strip.text = element_text(size = 7, margin = margin(2, 0, 2, 0)),
         axis.text = element_blank(),
         axis.ticks = element_blank(),
-        panel.grid.major = element_line(linewidth = 0.15),
+        panel.grid.major = element_line(linewidth = 0.075),
         plot.margin = margin(5, 5, 5, 5),
         legend.position = "bottom",
         legend.justification = "center",
@@ -281,8 +282,8 @@ facet.fig <- ggplot() +
 ggsave(
     filename = "figure/btmobile25a_Figure1.png",
     plot     = facet.fig,
-    width    = 14,
-    height   = 16,
+    width    = 7,
+    height   = 6.4,
     units    = "in",
     dpi      = 300,
     bg       = "white"

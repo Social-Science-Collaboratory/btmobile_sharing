@@ -37,6 +37,10 @@ outcomes <- tribble(
 ) %>% filter(raw %in% names(DF), per %in% names(DF))
 
 # Raw-scale mean/SD/median for every outcome, within levels of `group`.
+# `N` is the group's row count; the per-outcome `{col}_n` is the count actually
+# entering that outcome's statistics. They differ for news and policy, which are
+# NA for the papers with no DOI (those could not be matched to Altmetric), so the
+# group N alone would overstate the sample behind those means.
 raw_summary <- function(group) {
   DF %>%
     group_by(across(all_of(group))) %>%
@@ -45,7 +49,8 @@ raw_summary <- function(group) {
       across(all_of(outcomes$raw),
              list(mean = ~mean(.x, na.rm = TRUE),
                   sd   = ~sd(.x,   na.rm = TRUE),
-                  med  = ~median(.x, na.rm = TRUE)),
+                  med  = ~median(.x, na.rm = TRUE),
+                  n    = ~sum(!is.na(.x))),
              .names = "{.col}_{.fn}"),
       .groups = "drop"
     )
@@ -81,6 +86,10 @@ exports$demographics <- list(
   n_researchers = n_distinct(au$au_id),
   n_countries   = n_distinct(au$institution_country_code[!is.na(au$institution_country_code)]),
   n_altmetric   = if ("in_altmetric" %in% names(DF)) sum(DF$in_altmetric) else NA_integer_,
+  # Analysis N for the news and policy models. Speed and scholarly citations use
+  # every paper; news and policy need a DOI to match an Altmetric record, so the
+  # papers without one are NA on those outcomes and are dropped by lmer.
+  n_papers_np   = if ("news" %in% names(DF)) sum(!is.na(DF$news)) else NA_integer_,
   pct_solo_event_mean  = 100 * mean(solo_by_event$p_solo),
   pct_multi_event_mean = 100 * mean(1 - solo_by_event$p_solo),
   # SD across the 25 events; identical for solo vs multi (complements), so the
@@ -192,18 +201,25 @@ exports$team_cat <- list(
 # Solo vs. combined "team" (any multi-author paper) on raw response speed (days),
 # for the "go alone vs. go together" sentence in Results.
 .multi <- DF %>% filter(authors.n > 1)
+.solo_speed <- DF$speed[DF$authors.n == 1]
+.w_solo_team <- wilcox.test(.solo_speed, .multi$speed, exact = FALSE)
 exports$speed_solo_vs_team <- list(
   team_mean = mean(.multi$speed),
   team_sd   = sd(.multi$speed),
-  wilcox_p  = wilcox.test(DF$speed[DF$authors.n == 1], .multi$speed,
-                          exact = FALSE)$p.value
+  n1        = length(.solo_speed),
+  n2        = nrow(.multi),
+  wilcox_W  = unname(.w_solo_team$statistic),
+  wilcox_p  = .w_solo_team$p.value,
+  # Rank-biserial correlation, computed as in pairwise_wilcox() above.
+  r_rb      = 1 - 2 * unname(.w_solo_team$statistic) /
+                (as.numeric(length(.solo_speed)) * nrow(.multi))
 )
 save_exports()
 ```
 
 # Fixed Effect Analyses
 
-For each outcome we fit linear, quadratic, log, and quad log forms with a random intercept by event, compare them on BIC and on the pre-registered Wilcoxon signed-rank test of weighted absolute residuals, and report the best form's coefficients with df and p.
+For each outcome we fit linear, quadratic, log, and quad log forms with a random intercept by event, compare them on BIC and on a one-sided Wilcoxon signed-rank test of weighted absolute residuals, and report the best form's coefficients with df and p.
 
 ```{r}
 fit_fixed <- function(per, data = DF) {

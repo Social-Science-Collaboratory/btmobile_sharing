@@ -9,7 +9,7 @@ varimp_panels <- c(speed.per = "Response Speed", citation.per = "Scholarly Menti
 varimp_labels <- function() {
   setNames(
     c("# co-authors", "# institutions", "# countries", "# references", "discipline",
-      "corresponding author h-index", "corresponding author institution type",
+      "h-index", "institution type",
       "government effectiveness", "voice and accountability", "political stability",
       "regulatory quality", "rule of law", "control of corruption"),
     c("authors.n", "unique_institutions", "unique_country_codes", "n_references",
@@ -90,13 +90,16 @@ varimp_model_classes <- function(pm, max_classes = length(varimp_model_pal) - 1L
 # one neutral charcoal mark and carry no legend entry.
 #
 # Mark sizes are relative to the 12 pt default (k = base_size / 12) so a larger
-# base_size keeps the same proportions. The jitter carries an explicit seed: it is
+# base_size keeps the same proportions. `mark_scale` shrinks the marks alone, without
+# touching text or margins: the figure is now drawn at its final print width, so the
+# points, bars and diamonds need to come down to the size they used to be reduced to.
+# The jitter carries an explicit seed: it is
 # drawn afresh on every render, so without one the PNG and PDF of the same figure get
 # different point positions.
 #
 # `classes` fixes the colour scale's levels; NULL derives them from `pm` alone. Set
 # `legend = FALSE` when several panels are combined under one shared legend.
-varimp_plot_by_model <- function(pm, base_size = 12,
+varimp_plot_by_model <- function(pm, base_size = 12, mark_scale = 1,
                                  classes = NULL, legend = TRUE,
                                  legend_nrow = 1) {
   scaled <- varimp_scaled(pm) %>%
@@ -115,7 +118,8 @@ varimp_plot_by_model <- function(pm, base_size = 12,
   summ <- varimp_summary(scaled)
   pal  <- setNames(varimp_model_pal[seq_along(classes)], classes)
   if ("Other" %in% classes) pal[["Other"]] <- varimp_other_col
-  k    <- base_size / 12
+  k    <- base_size / 12          # text and margins
+  m    <- k * mark_scale          # plotted marks
 
   ggplot(mapping = aes(y = predictor)) +
     # shape 16 (solid circle, no border) rather than ggplot's default 19: at
@@ -123,26 +127,32 @@ varimp_plot_by_model <- function(pm, base_size = 12,
     # the dots render as rings.
     geom_point(data = scaled, aes(x = scaled, color = model_class), shape = 16,
                position = position_jitter(height = 0.2, width = 0, seed = 1967),
-               size = 1.6 * k, alpha = 0.30) +
+               size = 1.6 * m, alpha = 0.30) +
     # Diamond and CI bar are one summary mark, so they share a colour and alpha, and
     # the diamond has no outline: stroke = 0 with colour matching the fill. (Do not
     # use colour = NA to drop the outline -- ggplot reads NA as a missing value and
     # silently removes every summary row, taking all the diamonds with it.)
     geom_errorbar(data = summ, aes(xmin = lb, xmax = ub),
-                  orientation = "y", width = 0, linewidth = 1.1 * k,
+                  orientation = "y", width = 0, linewidth = 1.1 * m,
                   color = varimp_summ_col, alpha = 1) +
     geom_point(data = summ, aes(x = mean_imp),
-               shape = 23, size = 2.9 * k, stroke = 0,
+               shape = 23, size = 2.9 * m, stroke = 0,
                color = varimp_summ_col, fill = varimp_summ_col, alpha = 1) +
     scale_x_continuous(limits = c(0, 1), breaks = c(0, 0.5, 1)) +
     scale_color_manual(values = pal, name = NULL, drop = FALSE,
                        guide = if (legend)
                          guide_legend(nrow = legend_nrow,
-                                      override.aes = list(alpha = 1, size = 3 * k))
+                                      override.aes = list(alpha = 1, size = 3 * m))
                        else "none") +
-    facet_wrap(~outcome, ncol = 4, labeller = as_labeller(varimp_panels)) +
+    # Wrapped strips: at the 7 in print width each panel is ~1 in across, too narrow
+    # for "Scholarly Mentions" on one line at a legible size.
+    facet_wrap(~outcome, ncol = 4,
+               labeller = as_labeller(varimp_panels,
+                                      default = label_wrap_gen(width = 10))) +
     labs(x = "Estimated Variable Importance", y = "Predictor") +
-    theme_classic(base_size = base_size) +
+    theme_classic(base_size = base_size,
+                  base_line_size = base_size / 22 * mark_scale,
+                  base_rect_size = base_size / 22 * mark_scale) +
     theme(strip.background = element_blank(),
           strip.text      = element_text(face = "bold", size = base_size + 1,
                                          margin = margin(b = 6 * k, t = 0)),
