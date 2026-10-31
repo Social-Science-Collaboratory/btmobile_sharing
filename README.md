@@ -1,11 +1,10 @@
-# Going faster vs. further: The speed and impact of researchers' responses to societal crises
+# Faster alone vs. further together: The speed and impact of researchers' responses to focusing events
 
 Analysis code and data release for the manuscript. Everything runs in R and
 Quarto except the machine-learning step, which needs Python and AutoGluon.
 
-This README follows the structure requested by the Nature Research Code and
-Software Submission Checklist: system requirements, installation, demo,
-instructions for use, and reproduction instructions.
+This README covers system requirements, installation, a demo, instructions for
+use, and reproduction instructions.
 
 **This is analysis code, not a general-purpose software package.** There is no
 library to install and no API. The repository is a pipeline of scripts that turn
@@ -149,11 +148,11 @@ analysis end to end.
 
 ### Instructions to run on the data
 
-1. Download the release (536 MB) and unpack it:
+1. Download the release (805 MB) and unpack it:
 
    ```bash
    curl -L -o btmobile25a_data_release.tar.gz \
-     https://github.com/Social-Science-Collaboratory/btmobile_sharing/releases/download/data/btmobile25a_data_release.tar.gz
+     https://github.com/Social-Science-Collaboratory/btmobile_sharing/releases/download/data_v2/btmobile25a_data_release.tar.gz
    tar -xzf btmobile25a_data_release.tar.gz
    ```
 
@@ -181,7 +180,10 @@ analysis end to end.
   a single list holding every number the manuscript reports: sample
   descriptives, the collaboration-category comparisons, the fixed-effect
   functional-form comparison (linear vs. logarithmic vs. quadratic, with BIC and
-  Wilcoxon residual tests), the random-slope comparison, and the ML summaries.
+  Wilcoxon residual tests), the random-slope comparison, the non-event
+  comparison, and the ML summaries. The non-event comparison and the ML
+  summaries are collected from results shipped in the release
+  (`exports/btmobile25a_benchmark.Rds`, `exports/ml/`), not refit.
 - The three figure scripts write `figure/btmobile25a_Figure1.png`,
   `Figure2.png`, and `Figure3.png`. Reference copies of all three are committed
   in `figure/`, so you can compare directly.
@@ -220,7 +222,7 @@ unmodified. The two tables the analysis reads are:
 every script uses. `load_papers()` also applies the standard preparation: team-
 size bins, within-event percentile ranks, and inverse-frequency weights.
 
-To study a different set of events, edit `btmobile_keywords.csv` — the 25 crises
+To study a different set of events, edit `btmobile_keywords.csv` — the 25 focusing events
 with their names, approximate dates, OpenAlex search strings, and years — and
 re-run the acquisition chain below.
 
@@ -237,20 +239,21 @@ wall-clock times are given as a rough guide, not a benchmark.
 | 3 | `btmobile25a_author_metrics.qmd`, then the manual Altmetric export, then `data_generation/btmobile25a_altmetric_merge.R` | days (API) + manual |
 | 4 | `btmobile25a_data_processing.Rmd` (Phase B) — join Altmetric mentions and author metrics onto papers | hours |
 | 5 | `btmobile25a_geocode.qmd`, `data_generation/btmobile25a_focusing_events.R` | hours |
-| 6 | `AnalysisExport.qmd` — fit every model, write every reported number | ~1 hour |
+| 6 | Non-event comparison: `btmobile25a_venue_extract.R`, `btmobile25a_control_pull.R` (under its watchdog), `btmobile25a_control_dois.R`, the manual Altmetric export (`btmobile25a_control_altmetric_step.sh`), then `btmobile25a_benchmark.R` | days (API) + manual + ~8 hours |
 | 7 | The ML chain: `btmobile25a_ml_export.R`, `btmobile25a_ml_autogluon.py`, `btmobile25a_ml_to_export.R` | days (cluster) |
-| 8 | The three figure scripts | minutes |
-| 9 | The manuscript and the SI | minutes |
+| 8 | `AnalysisExport.qmd` — fit the primary models, collect the step 6-7 results, write every reported number | ~1 hour |
+| 9 | The three figure scripts | minutes |
 
-Step 3 requires an Altmetric Explorer licence. The DOI list exported by Phase A
+Steps 3 and 6 require an Altmetric Explorer licence. The DOI list exported by Phase A
 is submitted to Altmetric's web export in batches, and the returned CSVs are
 stacked by `btmobile25a_altmetric_merge.R`. Without a licence, use the simulated
 counts shipped in the release.
 
 ### The one rule
 
-`AnalysisExport.qmd` fits every model and writes every reported number to
-`btmobile25a_analysis_exports.Rds`. The manuscript, the SI, and the figures only
+`AnalysisExport.qmd` fits the primary models, collects the saved results of the
+two long-running analyses (the non-event comparison and the ML chain), and
+writes every reported number to `btmobile25a_analysis_exports.Rds`. The manuscript, the SI, and the figures only
 read that file. **Nothing downstream refits a model.** If you change a model,
 change it there and re-export.
 
@@ -266,9 +269,12 @@ To reproduce the quantitative results in the manuscript:
 3. Run `quarto render AnalysisExport.qmd`. This regenerates the exports file
    from the shipped tables.
 4. Run the three figure scripts to regenerate Figures 1-3.
-5. Render `writing/btmobile25a_writing.qmd` and `writing/btmobile25a_SI.qmd`
-   from the repository root. Both read the exports file and inline the numbers
-   directly, so every value in the rendered manuscript traces to step 3.
+5. Optionally, refit the non-event comparison with
+   `caffeinate -ims Rscript data_generation/btmobile25a_benchmark.R` (~8 hours,
+   16 GB RAM), then re-run step 3.
+
+The manuscript itself is not in this repository. Every number it reports is in
+the exports file written by step 3.
 
 What reproduces exactly, and what does not:
 
@@ -278,6 +284,10 @@ What reproduces exactly, and what does not:
 | Scholarly citations | OpenAlex citation counts | Reproduces exactly |
 | News mentions | Altmetric | Simulated — will not reproduce |
 | Policy citations | Altmetric | Simulated — will not reproduce |
+
+The same holds for the non-event comparison: its scholarly-citation fit
+reproduces exactly from the shipped comparison papers, while its news and policy
+fits run on simulated mention counts.
 
 The ML results (Figure 3 and the size-in-context analysis) are read from the
 stored cluster run rather than retrained. Retraining with `best_quality` and no
@@ -296,10 +306,10 @@ gives different importance values.
 | `R/load_data.R` | `load_papers()` and `load_paper_authors()` — the loaders every script uses |
 | `R/model_spec.R` | The three functional forms, the formula builder, and RMSE. Shared by `AnalysisExport.qmd` and the SI. |
 | `R/altmetric_join.R` | `read_altmetric()` and `attach_altmetric()`. Used by Phase B and by the release build. |
-| `R/event_labels.R` | Crisis labels, chronological order, and the figure colours |
+| `R/event_labels.R` | Event labels, chronological order, and the figure colours |
 | `R/varimp_plot.R` | Draws the variable-importance figure |
-| `btmobile_keywords.csv` | The 25 crises: name, date, search terms, year |
-| `data_generation/btmobile25a_crisis_type.csv` | Hand-coded crisis type per event |
+| `btmobile_keywords.csv` | The 25 focusing events: name, date, search terms, year |
+| `data_generation/btmobile25a_crisis_type.csv` | Hand-coded event type per event |
 
 ### Getting the data
 
@@ -309,6 +319,10 @@ gives different importance values.
 | `btmobile25a_author_metrics.qmd` | Fetches corresponding-author h-index, i10, and 2-year citedness from OpenAlex |
 | `data_generation/btmobile25a_wgi_fetch.R` | Fetches the six World Bank Worldwide Governance Indicators |
 | `data_generation/btmobile25a_altmetric_merge.R` | Stacks the manually exported Altmetric CSVs into one file |
+| `data_generation/btmobile25a_venue_extract.R` | Journal (source) per event paper, streamed from the raw pulls. Defines the journal x year cells for the comparison papers. |
+| `data_generation/btmobile25a_control_pull.R` | Draws the non-event comparison papers: 2 per event paper (min 5, max 100) from each journal x year cell. Run under `btmobile25a_control_pull_watchdog.sh`, which restarts stalled pulls. |
+| `data_generation/btmobile25a_control_dois.R` | Fetches the comparison papers' DOIs and writes the Altmetric submission batches |
+| `data_generation/btmobile25a_control_altmetric_step.sh` | Files one manually exported Altmetric batch and queues the next |
 
 ### Processing
 
@@ -324,16 +338,17 @@ gives different importance values.
 | File | What it does |
 |---|---|
 | `AnalysisExport.qmd` | Fits the primary functional-form models and the secondary statistics, and writes every reported number to the export |
+| `data_generation/btmobile25a_benchmark.R` | Non-event comparison: refits the primary model with the comparison papers and a paper-type interaction |
 | `data_generation/btmobile25a_ml_export.R` | Builds the 13-predictor table for the size-in-context analysis |
 | `data_generation/btmobile25a_ml_autogluon.py` | Trains AutoGluon per outcome. Permutation importance, plus a full-vs-team-size-only fit comparison. |
 | `data_generation/btmobile25a_ml_to_export.R` | Folds the ML results into the export |
 
-### Figures and writing
+### Figures
 
 | File | What it does |
 |---|---|
-| `btmobile25a_Figure1.qmd` | World map of author institutions by crisis, with team-size bars |
-| `btmobile25a_Figure2.qmd` | Papers per year around each crisis (A), team size vs. impact (B) |
+| `btmobile25a_Figure1.qmd` | World map of author institutions by event, with team-size bars |
+| `btmobile25a_Figure2.qmd` | Papers per year around each event (A), team size vs. impact (B) |
 | `btmobile25a_Figure3.qmd` | Variable importance, 13 predictors x 4 outcomes |
 
 ### Release build
@@ -342,9 +357,6 @@ gives different importance values.
 |---|---|
 | `data_generation/btmobile25a_make_share.R` | Builds the public release from `$data_dir`: stages the redistributable files, rebuilds `papers.Rds` and `ml_data.parquet` on simulated Altmetric counts, and writes `MANIFEST.csv`. Refuses to write a bundle it cannot certify is free of real Altmetric values. |
 | `data_generation/btmobile25a_altmetric_simulate.R` | Generates the simulated mention counts |
-| `review/CHECKLIST.md` | Per-file description of all 31 scripts, in run order |
-| `review/pipeline.png` | How the analysis files connect |
-| `review/sharing.png` | How the public release is built |
 
 ---
 

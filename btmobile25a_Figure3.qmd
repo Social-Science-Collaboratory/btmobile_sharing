@@ -1,5 +1,5 @@
 ---
-title: "Figure 3: predictors of quick and impactful crisis responses"
+title: "Figure 3: predictors of quick and impactful responses to focusing events"
 format: docx
 editor: source
 ---
@@ -28,15 +28,15 @@ across all base models and so are drawn as one neutral charcoal mark with no leg
 entry. Palette is Okabe-Ito minus yellow and black, plus a maroon for "Other"; the
 legend sits below the panels.
 
-```{r fig.width=7, fig.height=6.5}
+```{r fig.width=7, fig.height=8.5}
 # Drawn at the final print width (PNAS two-column, 7 in) so no reduction shrinks the
 # text: base_size 11 puts the axis text at 8.8 pt and the strips at 12 pt, inside the
 # 6-12 pt band. mark_scale sizes the points, bars and diamonds to the text rather
-# than to the old 15 in canvas. At this height a row is ~9.8 mm, so the 0.2-row
-# jitter band is ~2 mm; 1.1 puts the points at ~1.6 mm, still inside it.
+# than to the old 15 in canvas. At this height a row is ~13 mm, so the 0.2-row
+# jitter band is ~2.6 mm; 1.1 puts the points at ~1.6 mm, inside it.
 fig3 <- varimp_plot_by_model(pm, base_size = 11, mark_scale = 1.1,
                              legend_nrow = 2)
 
-w <- 7; h <- 6.5   # keep in sync with the chunk's fig.width/fig.height
+w <- 7; h <- 8.5   # keep in sync with the chunk's fig.width/fig.height
 ggsave("figure/btmobile25a_Figure3.png", fig3, width = w, height = h, dpi = 300, bg = "white")
 ```

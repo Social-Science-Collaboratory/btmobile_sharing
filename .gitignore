@@ -27,8 +27,5 @@ writing/*.tex
 /*.html
 /*_files/
 
-# temporary human code-review packet
-review/
-
 # release tarballs, if one ever gets built in the repo rather than $data_dir
 *.tar.gz

@@ -57,7 +57,7 @@ stage("location/btmobile25a_geocode_oa.Rds", "real")
 
 # simulated Altmetric
 dir.create(file.path(bundle, "Altmetric"), recursive = TRUE, showWarnings = FALSE)
-for (f in list.files(sim_dir)) {
+for (f in list.files(sim_dir, pattern = "[.]csv$")) {
   stopifnot(file.copy(file.path(sim_dir, f),
                       file.path(bundle, "Altmetric", f), overwrite = TRUE))
   record(file.path(bundle, "Altmetric", f), "simulated",
@@ -112,12 +112,40 @@ system2("Rscript", c("--no-environ", "data_generation/btmobile25a_ml_export.R"),
 record(file.path(bundle, "exports", "ml", "btmobile25a_ml_data.parquet"),
        "regenerated", "news.per/policy.per derived from SIMULATED counts")
 
+# non-event comparison papers (btmobile25a_benchmark.R)
+
+stage("OpenAlex/btmobile25a_paper_venue.Rds", "real", "journal of each event paper")
+stage("OpenAlex/btmobile25a_control_cells.Rds", "real", "journal x year cells drawn from")
+for (f in list.files(file.path(data_dir, "OpenAlex", "btmobile25a_controls")))
+  stage(file.path("OpenAlex", "btmobile25a_controls", f), "real",
+        "comparison papers drawn from OpenAlex")
+stage("Altmetric/controls/control_dois_fetched.Rds", "real",
+      "OpenAlex id <-> DOI for the comparison papers")
+
+ctrl_doi_out <- file.path(bundle, "Altmetric", "controls", "doi_list")
+dir.create(ctrl_doi_out, recursive = TRUE, showWarnings = FALSE)
+for (f in list.files(file.path(data_dir, "Altmetric", "controls", "doi_list"),
+                     full.names = TRUE)) {
+  out <- file.path(ctrl_doi_out, basename(f))
+  read.csv(f) %>% select(id, doi) %>% write.csv(out, row.names = FALSE)
+  record(out, "real", "comparison-paper DOIs submitted to Altmetric; title column dropped")
+}
+
+# Named like a batch export so benchmark.R reads it unmodified; certify() below
+# admits only this file under Altmetric_pulls.
+stage("simulated_results.csv", "simulated",
+      "SIMULATED comparison-paper mentions, not real Altmetric data",
+      from = file.path(sim_dir, "controls"),
+      to = file.path(bundle, "Altmetric", "controls", "Altmetric_pulls"))
+
 # real analysis outputs
 
 # Real results, shipped so the manuscript's numbers stay checkable even though the
 # simulated inputs above will not reproduce them.
 stage("exports/btmobile25a_analysis_exports.Rds", "real result",
       "the numbers the manuscript reports; not reproducible from simulated inputs")
+stage("exports/btmobile25a_benchmark.Rds", "real result",
+      "non-event comparison fits; news/policy not reproducible from simulated inputs")
 for (f in c("btmobile25a_varimp_summary.parquet", "btmobile25a_varimp_summary.csv",
             "btmobile25a_varimp_per_model.parquet",
             "btmobile25a_fit_comparison.parquet", "btmobile25a_fit_comparison.csv"))
@@ -149,8 +177,10 @@ for (v in c("news", "gen", "Policy.mentions", "in_altmetric")) {
 }
 
 # nothing in the bundle is a byte-for-byte copy of a licensed Altmetric file
+# DOI lists and the id <-> DOI lookup are OpenAlex data, shipped on purpose.
 real_alt <- list.files(file.path(data_dir, "Altmetric"), recursive = TRUE,
                        full.names = TRUE, pattern = "[.](csv|Rds)$")
+real_alt <- real_alt[!grepl("doi_list|control_dois_fetched", real_alt)]
 if (length(real_alt)) {
   clash <- intersect(mf$md5, unname(tools::md5sum(real_alt)))
   if (length(clash))
@@ -160,10 +190,11 @@ if (length(real_alt)) {
 
 # excluded material really is absent
 staged <- list.files(share_dir, recursive = TRUE)
-for (pat in c("altmetric_raw_real", "Altmetric_pulls", "autogluon_models",
-              "role_sensitivity", "wgi_sensitivity", "PREROLL",
+# The only file admitted under an Altmetric_pulls folder is the simulated one.
+for (pat in c("altmetric_raw_real", "Altmetric_pulls/(?!simulated_results[.]csv$)",
+              "autogluon_models", "ag_models", "_checkpoints", "PREROLL",
               "_truncated_backup", "OpenAlex_data_raw", "^old/")) {
-  if (any(grepl(pat, staged)))
+  if (any(grepl(pat, staged, perl = TRUE)))
     fail <- c(fail, paste("excluded material present in bundle:", pat))
 }
 

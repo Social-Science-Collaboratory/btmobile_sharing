@@ -1,5 +1,5 @@
 ---
-title: "Figure 2: speed and impact of crisis responses across team sizes"
+title: "Figure 2: speed and impact of responses to focusing events across team sizes"
 format: docx
 editor: source
 ---

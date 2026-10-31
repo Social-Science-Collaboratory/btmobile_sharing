@@ -95,6 +95,9 @@ exports$demographics <- list(
   # SD across the 25 events; identical for solo vs multi (complements), so the
   # manuscript reuses this one value for both.
   pct_event_sd  = 100 * sd(solo_by_event$p_solo),
+  # Papers past the last WGI year matched in btmobile25a_ml_export.R (2022), which
+  # therefore have no governance predictors.
+  n_after_2022  = sum(DF$publication_year > 2022),
   summary_table = summary_table
 )
 save_exports()
@@ -312,5 +315,24 @@ fit_random <- function(name) {
 }
 
 exports$random <- set_names(map(outcomes$name, fit_random), outcomes$name)
+save_exports()
+```
+
+# Matched non-event benchmark
+
+Compares the team-size relationships of event papers with random non-event papers from the same journal and publication year. The comparison papers are drawn by `data_generation/btmobile25a_control_pull.R`, their Altmetric mentions exported via `btmobile25a_control_dois.R`, and the models fit by `btmobile25a_benchmark.R` (several hours). This chunk only collects that saved result; nothing is refit here.
+
+```{r}
+bm <- readRDS(file.path(data_dir, "exports", "btmobile25a_benchmark.Rds"))
+
+exports$benchmark <- list(
+  n_cells       = bm$n_cells,         # journal x year cells drawn from
+  n_ctrl_unique = bm$n_ctrl_unique,   # comparison papers after exclusions
+  n_cit = bm$n_cit, n_np = bm$n_np,   # event / comparison rows entering each fit
+  # terms la (non-event slope), is_event, la:is_event, "la (event papers)"
+  cit_log    = bm$cit_log$coefs,
+  news_log   = bm$news_log$coefs,
+  policy_log = bm$policy_log$coefs
+)
 save_exports()
 ```

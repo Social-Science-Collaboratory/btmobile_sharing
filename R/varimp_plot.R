@@ -10,8 +10,8 @@ varimp_labels <- function() {
   setNames(
     c("# co-authors", "# institutions", "# countries", "# references", "discipline",
       "h-index", "institution type",
-      "government effectiveness", "voice and accountability", "political stability",
-      "regulatory quality", "rule of law", "control of corruption"),
+      "gov effectiveness", "gov accountability", "political stability",
+      "regulatory quality", "rule of law", "corruption"),
     c("authors.n", "unique_institutions", "unique_country_codes", "n_references",
       "domain", "corr_au_h_index", "corr_au_inst_type",
       "wgi_ge", "wgi_va", "wgi_pv", "wgi_rq", "wgi_rl", "wgi_cc"))
